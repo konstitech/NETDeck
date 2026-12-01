@@ -11,6 +11,7 @@ using Terminal.Gui.App;
 using Terminal.Gui.Input;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
+using WorkspaceMediator = konstitech.DotNetDeck.Tui.Generated.Mediator;
 
 namespace konstitech.DotNetDeck.Tui.Features.Workspace;
 
@@ -18,7 +19,7 @@ internal sealed class SolutionExplorerWindow : Window
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(25);
     private readonly IApplication _app;
-    private readonly ExplorerDispatcher _explorer;
+    private readonly WorkspaceMediator _explorer;
     private readonly string _root;
     private readonly CancellationTokenSource _cancellation = new();
     private readonly ListView _choices = new() { Id = "solution-choices", X = 1, Y = 2, Width = Dim.Fill(2), Height = 4, Visible = false };
@@ -34,7 +35,7 @@ internal sealed class SolutionExplorerWindow : Window
     private object? _timer;
     private bool _stopped;
 
-    internal SolutionExplorerWindow(IApplication app, ExplorerDispatcher explorer, string workspaceRoot)
+    internal SolutionExplorerWindow(IApplication app, WorkspaceMediator explorer, string workspaceRoot)
     {
         _app = app;
         _explorer = explorer;
@@ -59,14 +60,22 @@ internal sealed class SolutionExplorerWindow : Window
 
     internal void Start() => Discover();
 
-    internal Task Stop()
+    internal async Task Stop()
     {
         _stopped = true;
-        if (_timer is not null)
-            _app.RemoveTimeout(_timer);
+        try { StopPolling(); }
+        finally
+        {
+            try { _cancellation.Cancel(); }
+            finally { await DisposeAfterWork().ConfigureAwait(false); }
+        }
+    }
+
+    private void StopPolling()
+    {
+        object? timer = _timer;
         _timer = null;
-        _cancellation.Cancel();
-        return DisposeAfterWork();
+        if (timer is not null) _app.RemoveTimeout(timer);
     }
 
     private async Task DisposeAfterWork()
@@ -81,11 +90,11 @@ internal sealed class SolutionExplorerWindow : Window
         return base.OnKeyDown(key);
     }
 
-    private void RunWork<T>(Func<CancellationToken, Task<ExplorerResult<T>>> work, Action<ExplorerResult<T>> completed)
+    private void RunWork<T>(Func<CancellationToken, ValueTask<ExplorerResult<T>>> work, Action<ExplorerResult<T>> completed)
     {
         if (_stopped || _pending is not null) return;
         CancellationToken token = _cancellation.Token;
-        Task<ExplorerResult<T>> task = Task.Run(() => work(token));
+        Task<ExplorerResult<T>> task = Task.Run(() => work(token).AsTask());
         _pending = task;
         UpdateControls();
         _timer = _app.AddTimeout(PollInterval, () =>
@@ -100,7 +109,7 @@ internal sealed class SolutionExplorerWindow : Window
         });
     }
 
-    private void Discover() => RunWork(token => Task.FromResult(_explorer.Send(new ListSolutionsQuery(_root), token)), Discovered);
+    private void Discover() => RunWork(token => _explorer.Send(new ListSolutionsQuery(_root), token), Discovered);
 
     private void Discovered(ExplorerResult<IReadOnlyList<string>> result)
     {
@@ -134,7 +143,7 @@ internal sealed class SolutionExplorerWindow : Window
         _tree.ClearObjects();
         _status.Text = "Inspecting solution...";
         InspectSolutionQuery query = new(_root, path);
-        RunWork(token => Task.FromResult(_explorer.Send(query, token)), Inspected);
+        RunWork(token => _explorer.Send(query, token), Inspected);
     }
 
     private void Inspected(ExplorerResult<WorkspaceNode> result)
@@ -182,7 +191,7 @@ internal sealed class SolutionExplorerWindow : Window
     private void OpenFile(ITreeNode item)
     {
         if (_pending is not null || item is not TreeNode { Tag: WorkspaceNode node }) return;
-        OpenFileCommand command = new(_root, node.FullPath);
+        OpenFileCommand command = new(_root, node.FullPath, 1);
         RunWork(token => _explorer.Send(command, token), result => ShowError(result.Error));
     }
 
@@ -214,7 +223,7 @@ internal sealed class SolutionExplorerWindow : Window
         _tree.SetFocus();
         if (draft is null) return;
         CreateCSharpTypeCommand command = new(target, draft);
-        RunWork(token => Task.FromResult(_explorer.Send(command, token)), result => Created(result, branch));
+        RunWork(token => _explorer.Send(command, token), result => Created(result, branch));
     }
 
     private void Created(ExplorerResult<string> result, TreeNode branch)
@@ -232,7 +241,7 @@ internal sealed class SolutionExplorerWindow : Window
         _tree.SelectedObject = file;
         _status.Text = $"Created {DisplayText(Path.GetFileName(path))}.";
         if (_cancellation.IsCancellationRequested) return;
-        OpenFileCommand command = new(_root, path);
+        OpenFileCommand command = new(_root, path, 1);
         RunWork(token => _explorer.Send(command, token), opened =>
         {
             if (!opened.IsSuccess && opened.Error != ExplorerError.Cancelled)

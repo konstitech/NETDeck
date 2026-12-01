@@ -3,6 +3,8 @@
     <RootNamespace>konstitech.DotNetDeck.Application</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Mediator.Abstractions" />
+    <InternalsVisibleTo Include="dotnet-deck" />
     <ProjectReference Include="../konstitech.DotNetDeck.Domain/konstitech.DotNetDeck.Domain.csproj" />
   </ItemGroup>
 </Project>

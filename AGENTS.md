@@ -36,6 +36,8 @@ The TUI requires interactive stdin and stdout, accepts no arguments, and exits v
 ## Code Conventions & Common Patterns
 
 - Use file-scoped namespaces matching `konstitech.DotNetDeck.<Layer>`, explicit access modifiers, nullable reference types, and the existing C# conventions.
+- Do not use primary constructors for handlers, services, or similar classes. Other classes and records may use primary constructors.
+- Do not declare default-valued arguments; callers must supply arguments explicitly.
 - Model terminal results with `TerminalSessionOutcome`; preserve typed status, exit-code and diagnostic mappings. `TuiApplication.Run` owns disposal of its application and window.
 - Use the existing `Func<IApplication>` and `TextWriter` injection seams for terminal tests. There is no DI container, async workflow, persistence, or state store yet; do not assume one exists.
 - Keep NuGet versions in `Directory.Packages.props`, not individual project references. Maintain NativeAOT and trimming compatibility; TUI publish treats AOT/linker warnings as errors.

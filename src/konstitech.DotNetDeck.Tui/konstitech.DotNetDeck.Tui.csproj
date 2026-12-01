@@ -9,6 +9,9 @@
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Mediator.Abstractions" />
+    <PackageReference Include="Mediator.SourceGenerator" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Terminal.Gui" />
     <ProjectReference Include="../konstitech.DotNetDeck.Infrastructure/konstitech.DotNetDeck.Infrastructure.csproj" />
     <InternalsVisibleTo Include="konstitech.DotNetDeck.Foundation.Tests" />

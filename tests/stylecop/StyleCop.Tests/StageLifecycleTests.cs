@@ -71,7 +71,7 @@ public class StageLifecycleTests
     public async Task ReportsExitAndCapturesBothStreams(CancellationToken cancellationToken)
     {
         using var workspace = ProbeWorkspace.Create(Path.GetTempPath(), "stylecop-exit-");
-        var result = await StageRunner.Run(Shell(workspace.Path, "printf 'out\\n'; printf 'err\\n' >&2; exit 7"), new StageInterruption(cancellationToken, CancellationToken.None));
+        var result = await StageRunner.Run(Shell(workspace.Path, "printf 'out\\n'; printf 'err\\n' >&2; exit 7"), new StageInterruption(cancellationToken, CancellationToken.None), null);
         await Assert.That(result.Outcome).IsEqualTo(StageOutcome.Exited);
         await Assert.That(result.ExitCode).IsEqualTo(7);
         await Assert.That(result.Output.StandardOutput).IsEqualTo("out\n");
@@ -103,7 +103,7 @@ public class StageLifecycleTests
         var command = new ProcessStartInfo(Path.Combine(workspace.Path, "absent")) { WorkingDirectory = workspace.Path };
         try
         {
-            _ = await StageRunner.Run(command, new StageInterruption(cancellationToken, CancellationToken.None));
+            _ = await StageRunner.Run(command, new StageInterruption(cancellationToken, CancellationToken.None), null);
             throw new InvalidOperationException("Launch failure was accepted as command completion.");
         }
         catch (IOException exception)

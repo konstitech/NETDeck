@@ -162,7 +162,7 @@ public class StyleCopPolicyTests
         info.Environment["DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE"] = "true";
         info.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         if (arguments.Contains("--artifacts-path")) info.Environment["DefaultItemExcludesInProjectFolder"] = "**/bin/**;**/obj/**";
-        return await StageRunner.Run(info, new StageInterruption(cancellationToken, deadline.Token));
+        return await StageRunner.Run(info, new StageInterruption(cancellationToken, deadline.Token), null);
     }
 
     private static StageOutput RequireStage(string caseId, StageResult result, bool expectSuccess)

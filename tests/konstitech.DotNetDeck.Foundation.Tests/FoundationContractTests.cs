@@ -100,7 +100,13 @@ public class FoundationContractTests
             await Assert.That(project.Descendants("FrameworkReference")).IsEmpty();
             await Assert.That(Value(project, "OutputType")).IsEqualTo(i >= 3 ? "Exe" : null);
             var packages = project.Descendants("PackageReference").Select(e => (string)e.Attribute("Include")!).Order().ToArray();
-            var expected = i == 3 ? new[] { "Terminal.Gui" } : i == 4 ? new[] { "NSubstitute", "TUnit" } : Array.Empty<string>();
+            var expected = i switch
+            {
+                1 => new[] { "Mediator.Abstractions" },
+                3 => new[] { "Mediator.Abstractions", "Mediator.SourceGenerator", "Microsoft.Extensions.DependencyInjection", "Terminal.Gui" },
+                4 => new[] { "NSubstitute", "TUnit" },
+                _ => Array.Empty<string>()
+            };
             await Assert.That(packages.SequenceEqual(expected.Order())).IsTrue();
         }
     }
@@ -119,7 +125,7 @@ public class FoundationContractTests
         var packages = XDocument.Load(Path.Combine(Root, "Directory.Packages.props"));
         await Assert.That(Value(packages, "ManagePackageVersionsCentrally")).IsEqualTo("true");
         var pins = packages.Descendants("PackageVersion").Where(e => !string.Equals((string?)e.Attribute("Include"), "StyleCop.Analyzers", StringComparison.OrdinalIgnoreCase)).ToDictionary(e => (string)e.Attribute("Include")!, e => (string)e.Attribute("Version")!);
-        var expectedPins = new Dictionary<string, string> { ["Terminal.Gui"] = "2.5.0", ["TUnit"] = "1.85.0", ["NSubstitute"] = "5.3.0" };
+        var expectedPins = new Dictionary<string, string> { ["Terminal.Gui"] = "2.5.0", ["TUnit"] = "1.85.0", ["NSubstitute"] = "5.3.0", ["Mediator.Abstractions"] = "3.0.2", ["Mediator.SourceGenerator"] = "3.0.2", ["Microsoft.Extensions.DependencyInjection"] = "10.0.11" };
         await Assert.That(pins.OrderBy(p => p.Key).SequenceEqual(expectedPins.OrderBy(p => p.Key))).IsTrue();
         using var global = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "global.json")));
         var sdk = global.RootElement.GetProperty("sdk");
@@ -143,6 +149,12 @@ public class FoundationContractTests
         var visible = tui.Descendants("InternalsVisibleTo").ToArray();
         await Assert.That(visible).HasSingleItem();
         await Assert.That((string?)visible.Single().Attribute("Include")).IsEqualTo(Prefix + "Foundation.Tests");
+        var applicationVisible = LoadProject("Application").Descendants("InternalsVisibleTo").ToArray();
+        await Assert.That(applicationVisible).HasSingleItem();
+        await Assert.That((string?)applicationVisible.Single().Attribute("Include")).IsEqualTo("dotnet-deck");
+        var generator = tui.Descendants("PackageReference").Single(e => (string?)e.Attribute("Include") == "Mediator.SourceGenerator");
+        await Assert.That((string?)generator.Attribute("PrivateAssets")).IsEqualTo("all");
+        await Assert.That((string?)generator.Attribute("IncludeAssets")).IsEqualTo("runtime; build; native; contentfiles; analyzers");
         var test = LoadProject("Foundation.Tests");
         foreach (var pair in new Dictionary<string, string> { ["OutputType"] = "Exe", ["IsTestProject"] = "true", ["IsPackable"] = "false", ["IsAotCompatible"] = "false", ["PublishAot"] = "false" }) await Assert.That(Value(test, pair.Key)).IsEqualTo(pair.Value);
         var runners = test.Descendants("PackageReference").Where(e => (string?)e.Attribute("Include") == "TUnit").ToArray();

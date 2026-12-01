@@ -11,7 +11,7 @@ internal sealed class FakeEditor : IEditor
     public Task<ExplorerResult<bool>> Open(OpenFileCommand command, CancellationToken token)
     {
         Calls++;
-        if (command.Line == 3) throw UnexpectedFailure;
+        if (command.Line == 3) return Task.FromException<ExplorerResult<bool>>(UnexpectedFailure);
         return Task.FromResult(command.Line == 1 ? ExplorerResult<bool>.Success(true) : ExplorerResult<bool>.Failure(ExplorerError.EditorNonZeroExit));
     }
 }

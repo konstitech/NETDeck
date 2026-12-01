@@ -27,7 +27,7 @@ public class TabOneEditorTests
         {
             Console.SetOut(output);
             Console.SetError(error);
-            var success = await editor.Open(new(fixture.Root, file), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+            var success = await editor.Open(new(fixture.Root, file, 1), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
             await Assert.That(success.Error).IsEqualTo(ExplorerError.None);
             await Assert.That(success.Value).IsTrue();
             await Assert.That((await File.ReadAllTextAsync(file + ".ready")).TrimStart('\uFEFF')).IsEqualTo($"{ReadPid(file)}\n{file}:1");
@@ -64,11 +64,11 @@ public class TabOneEditorTests
         int starts = 0;
         var absent = new ZedEditor(() => null, () => new CancellationTokenSource(), info => { starts++; return Process.Start(info); });
         await Assert.That((await absent.Open(new(fixture.Root, file, 0), CancellationToken.None)).Error).IsEqualTo(ExplorerError.InvalidLine);
-        await Assert.That((await absent.Open(new(fixture.Root, fixture.At("absent.cs")), CancellationToken.None)).Error).IsEqualTo(ExplorerError.FileUnavailable);
-        await Assert.That((await absent.Open(new(fixture.Root, file), CancellationToken.None)).Error).IsEqualTo(ExplorerError.EditorNotFound);
+        await Assert.That((await absent.Open(new(fixture.Root, fixture.At("absent.cs"), 1), CancellationToken.None)).Error).IsEqualTo(ExplorerError.FileUnavailable);
+        await Assert.That((await absent.Open(new(fixture.Root, file, 1), CancellationToken.None)).Error).IsEqualTo(ExplorerError.EditorNotFound);
         await Assert.That(starts).IsEqualTo(0);
         var unavailable = new ZedEditor(() => fixture.At("missing-native-host"), () => new CancellationTokenSource(), info => { starts++; return Process.Start(info); });
-        await Assert.That((await unavailable.Open(new(fixture.Root, file), CancellationToken.None)).Error).IsEqualTo(ExplorerError.EditorLaunchFailed);
+        await Assert.That((await unavailable.Open(new(fixture.Root, file, 1), CancellationToken.None)).Error).IsEqualTo(ExplorerError.EditorLaunchFailed);
         await Assert.That(starts).IsEqualTo(1);
     }
 
@@ -82,7 +82,7 @@ public class TabOneEditorTests
         using var deadline = new CancellationTokenSource();
         using var session = new CancellationTokenSource();
         var editor = new ZedEditor(() => Probe, () => deadline, Process.Start);
-        Task<ExplorerResult<bool>> operation = editor.Open(new(fixture.Root, file), session.Token);
+        Task<ExplorerResult<bool>> operation = editor.Open(new(fixture.Root, file, 1), session.Token);
         await AwaitMarker(file + ".ready");
         using var probeHandle = Process.GetProcessById(ReadPid(file));
         await Assert.That(probeHandle.HasExited).IsFalse();
@@ -100,7 +100,7 @@ public class TabOneEditorTests
         using var fixture = new TabOneFixture();
         string file = fixture.Save("Widget.cs", "handoff");
         var editor = new ZedEditor(() => Probe, () => new CancellationTokenSource(), Process.Start);
-        Task<ExplorerResult<bool>> operation = editor.Open(new(fixture.Root, file), CancellationToken.None);
+        Task<ExplorerResult<bool>> operation = editor.Open(new(fixture.Root, file, 1), CancellationToken.None);
         await AwaitMarker(file + ".holder");
         int pid = int.Parse((await File.ReadAllTextAsync(file + ".holder")).TrimStart('\uFEFF'), CultureInfo.InvariantCulture);
         using var holder = Process.GetProcessById(pid);

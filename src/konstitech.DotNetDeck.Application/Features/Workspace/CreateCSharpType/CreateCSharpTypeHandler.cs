@@ -1,13 +1,24 @@
 using konstitech.DotNetDeck.Domain.Workspace.CSharpTypes;
+using Mediator;
 
 namespace konstitech.DotNetDeck.Application.Features.Workspace.CreateCSharpType;
 
-internal static class CreateCSharpTypeHandler
+internal sealed class CreateCSharpTypeHandler : ICommandHandler<CreateCSharpTypeCommand, ExplorerResult<string>>
 {
     private const string CSharpProjectExtension = ".csproj";
     private const string CSharpFileExtension = ".cs";
 
-    internal static ExplorerResult<string> Handle(CreateCSharpTypeCommand command, ICSharpFileWriter writer, CancellationToken cancellationToken)
+    private readonly ICSharpFileWriter _writer;
+
+    public CreateCSharpTypeHandler(ICSharpFileWriter writer)
+    {
+        _writer = writer;
+    }
+
+    public ValueTask<ExplorerResult<string>> Handle(CreateCSharpTypeCommand command, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Create(command, cancellationToken));
+
+    private ExplorerResult<string> Create(CreateCSharpTypeCommand command, CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested) return ExplorerResult<string>.Failure(ExplorerError.Cancelled);
         CSharpTypeTarget target = command.Target;
@@ -18,7 +29,7 @@ internal static class CreateCSharpTypeHandler
         if (target.RelativeDirectory.Length != 0) nameSpace += "." + target.RelativeDirectory.Replace('/', '.');
         CSharpTypeIssue issue = CSharpType.Render(command.Draft, nameSpace, out string? source);
         if (issue != CSharpTypeIssue.None) return ExplorerResult<string>.Failure(MapIssue(issue));
-        return writer.WriteNew(new NewCSharpFile(target, command.Draft.Name + CSharpFileExtension, source!), cancellationToken);
+        return _writer.WriteNew(new NewCSharpFile(target, command.Draft.Name + CSharpFileExtension, source!), cancellationToken);
     }
 
     private static bool ValidRelativeDirectory(string value)

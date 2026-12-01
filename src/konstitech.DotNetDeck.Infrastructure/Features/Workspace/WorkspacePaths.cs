@@ -17,7 +17,7 @@ internal static class WorkspacePaths
                 foreach (string part in relative.Split(Path.DirectorySeparatorChar))
                 {
                     current = Path.Combine(current, part);
-                    ExplorerError error = CheckAttributes(current, current != candidate || directory);
+                    ExplorerError error = CheckAttributes(current, current != candidate || directory, allowLink: false);
                     if (error != ExplorerError.None) return error;
                 }
                 return ExplorerError.None;
@@ -40,7 +40,7 @@ internal static class WorkspacePaths
         return candidate.StartsWith(prefix, StringComparison.Ordinal);
     }
 
-    private static ExplorerError CheckAttributes(string path, bool directory, bool allowLink = false)
+    private static ExplorerError CheckAttributes(string path, bool directory, bool allowLink)
     {
         FileAttributes attributes;
         try { attributes = File.GetAttributes(path); }

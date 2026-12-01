@@ -1,7 +1,16 @@
+using Mediator;
+
 namespace konstitech.DotNetDeck.Application.Features.Workspace.ListSolutions;
 
-internal static class ListSolutionsHandler
+internal sealed class ListSolutionsHandler : IQueryHandler<ListSolutionsQuery, ExplorerResult<IReadOnlyList<string>>>
 {
-    internal static ExplorerResult<IReadOnlyList<string>> Handle(ListSolutionsQuery query, IWorkspaceExplorer workspace, CancellationToken cancellationToken) =>
-        workspace.ListSolutions(query.WorkspaceRoot, cancellationToken);
+    private readonly IWorkspaceExplorer _workspace;
+
+    public ListSolutionsHandler(IWorkspaceExplorer workspace)
+    {
+        _workspace = workspace;
+    }
+
+    public ValueTask<ExplorerResult<IReadOnlyList<string>>> Handle(ListSolutionsQuery query, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(_workspace.ListSolutions(query.WorkspaceRoot, cancellationToken));
 }

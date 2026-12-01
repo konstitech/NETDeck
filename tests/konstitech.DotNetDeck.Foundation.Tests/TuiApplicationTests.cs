@@ -1,6 +1,11 @@
 using System.Diagnostics;
 using System.Text;
 using konstitech.DotNetDeck.Tui;
+using konstitech.DotNetDeck.Application.Features.Workspace;
+using konstitech.DotNetDeck.Application.Features.Workspace.InspectSolution;
+using konstitech.DotNetDeck.Application.Features.Workspace.OpenFile;
+using konstitech.DotNetDeck.Tui.Features.Workspace;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Terminal.Gui.App;
 using Terminal.Gui.ViewBase;
@@ -79,7 +84,7 @@ public class TuiApplicationTests
     public async Task ArgumentsAreRejectedBeforeCreatingApplication(string first, string? second)
     {
         string[] args = second is null ? [first] : [first, second];
-        using var listener = Listen(out var activities);
+        using var listener = Listen(out var activities, null);
         using var error = new StringWriter();
         var result = TuiApplication.Run(args, new(false, false, error), () => throw new InvalidOperationException());
         await AssertOutcomeAsync(result, TerminalSessionStatus.UnsupportedArguments, (2, Arguments));
@@ -93,7 +98,7 @@ public class TuiApplicationTests
     [TUnit.Core.Arguments(true, true)]
     public async Task RedirectedTerminalIsRejectedBeforeCreatingApplication(bool input, bool output)
     {
-        using var listener = Listen(out var activities);
+        using var listener = Listen(out var activities, null);
         using var error = new StringWriter();
         var result = TuiApplication.Run([], new(input, output, error), () => throw new InvalidOperationException());
         await AssertOutcomeAsync(result, TerminalSessionStatus.NonInteractiveTerminal, (2, Redirected));
@@ -107,7 +112,7 @@ public class TuiApplicationTests
     [TUnit.Core.Arguments(true, true)]
     public async Task ArgumentsTakePrecedenceOverRedirection(bool input, bool output)
     {
-        using var listener = Listen(out var activities);
+        using var listener = Listen(out var activities, null);
         using var error = new StringWriter();
         var result = TuiApplication.Run(["secret"], new(input, output, error), () => throw new InvalidOperationException());
         await AssertOutcomeAsync(result, TerminalSessionStatus.UnsupportedArguments, (2, Arguments));
@@ -230,6 +235,101 @@ public class TuiApplicationTests
         await Assert.That(disposed).IsEqualTo(path == 2);
     }
 
+    [Test]
+    [TUnit.Core.Arguments(0)]
+    [TUnit.Core.Arguments(1)]
+    [TUnit.Core.Arguments(2)]
+    public async Task ProviderOutlivesPendingRequestOnShutdown(int failureMode)
+    {
+        using var fixture = new TabOneFixture();
+        fixture.Project(TabOneFixture.StandardProjectPath, TabOneFixture.StandardProjectProperties);
+        string file = fixture.Save("App/Existing.cs", "class Existing {}");
+        string solution = fixture.Solution("App/App.csproj");
+        WorkspaceNode tree = (await fixture.InspectAsync(solution)).Value!;
+        var scanner = Substitute.For<IWorkspaceExplorer>();
+        scanner.ListSolutions(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ExplorerResult<IReadOnlyList<string>>.Success([solution]));
+        scanner.Inspect(Arg.Any<InspectSolutionQuery>(), Arg.Any<CancellationToken>())
+            .Returns(_ => ExplorerResult<WorkspaceNode>.Success(tree));
+        var editor = new BlockingEditor();
+        var app = CreateApp();
+        var sentinel = new InvalidOperationException("terminal cleanup sentinel");
+        var disposed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<bool>? timer = null;
+        object timeout = new();
+        app.AddTimeout(Arg.Any<TimeSpan>(), Arg.Any<Func<bool>>())
+            .Returns(call => { timer = call.Arg<Func<bool>>(); return timeout; });
+        app.When(a => a.Dispose()).Do(_ => disposed.TrySetResult());
+        if (failureMode == 2) app.When(a => a.RemoveTimeout(timeout)).Do(_ => throw sentinel);
+        app.Run(Arg.Any<IRunnable>(), null).Returns(call =>
+        {
+            var window = (Window)call[0];
+            var explorer = FindTree(window);
+            bool loaded = SpinWait.SpinUntil(() =>
+            {
+                timer?.Invoke();
+                return explorer.Objects?.Count() == 1;
+            }, TimeSpan.FromSeconds(5));
+            if (!loaded) throw new TimeoutException("Solution tree did not load.");
+            var project = (TreeNode)((TreeNode)explorer.Objects!.Single()).Children.Single();
+            explorer.SelectedObject = (TreeNode)project.Children.Single(node => ((WorkspaceNode)((TreeNode)node).Tag!).FullPath == file);
+            if (!explorer.NewKeyDownEvent(Key.Enter)) throw new InvalidOperationException("File activation failed.");
+            editor.Entered.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            if (failureMode == 1) throw sentinel;
+            return null;
+        });
+        Task session = Task.Factory.StartNew(() => TuiApplication.RunSession(() => app,
+            () => WorkspaceServices.Create(collection =>
+            {
+                collection.AddSingleton(scanner);
+                collection.AddSingleton<IEditor>(_ => editor);
+            })), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            var opened = await editor.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(opened.FilePath).IsEqualTo(file);
+            await Assert.That(opened.Line).IsEqualTo(1);
+            await editor.CancellationObserved.WaitAsync(TimeSpan.FromSeconds(5));
+            await disposed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(session.IsCompleted).IsFalse();
+            await Assert.That(editor.IsDisposed).IsFalse();
+            editor.Complete();
+            if (failureMode == 0) await session.WaitAsync(TimeSpan.FromSeconds(5));
+            else
+            {
+                try
+                {
+                    await session.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.Fail("Terminal failure was swallowed.");
+                }
+                catch (InvalidOperationException thrown)
+                {
+                    await Assert.That(ReferenceEquals(thrown, sentinel)).IsTrue();
+                }
+            }
+            await Assert.That(editor.IsDisposed).IsTrue();
+            app.Received(1).Dispose();
+            if (failureMode == 2) app.Received(1).RemoveTimeout(timeout);
+        }
+        finally
+        {
+            editor.Complete();
+            try { await session.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (InvalidOperationException) when (failureMode != 0) { }
+        }
+    }
+
+    private static SolutionTree FindTree(View view)
+    {
+        if (view is SolutionTree tree) return tree;
+        foreach (var child in view.SubViews)
+        {
+            try { return FindTree(child); }
+            catch (InvalidOperationException) { }
+        }
+        throw new InvalidOperationException("Solution tree not found.");
+    }
+
     private static bool HasExplorer(View view) =>
         view.Title.ToString().Contains("Solution Explorer", StringComparison.Ordinal)
         || view.SubViews.Any(HasExplorer);
@@ -260,7 +360,7 @@ public class TuiApplicationTests
         return app;
     }
 
-    private static ActivityListener Listen(out List<Activity> activities, Action? stopped = null)
+    private static ActivityListener Listen(out List<Activity> activities, Action? stopped)
     {
         var captured = new List<Activity>();
         activities = captured;

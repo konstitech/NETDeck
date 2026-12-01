@@ -1,11 +1,9 @@
 using System.Diagnostics;
-using konstitech.DotNetDeck.Application.Features.Workspace;
-using konstitech.DotNetDeck.Infrastructure.Features.Workspace.Browse;
-using konstitech.DotNetDeck.Infrastructure.Features.Workspace.CreateCSharpType;
-using konstitech.DotNetDeck.Infrastructure.Features.Workspace.OpenFile;
+using Microsoft.Extensions.DependencyInjection;
 using konstitech.DotNetDeck.Tui.Features.Workspace;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
+using WorkspaceMediator = konstitech.DotNetDeck.Tui.Generated.Mediator;
 
 namespace konstitech.DotNetDeck.Tui;
 
@@ -28,7 +26,7 @@ internal static class TuiApplication
         using Activity? activity = Activities.StartActivity("dotnetdeck.tui.session", ActivityKind.Internal);
         try
         {
-            RunSession(createApplication);
+            RunSession(createApplication, static () => WorkspaceServices.Create(null));
             activity?.SetStatus(ActivityStatusCode.Ok);
             return new TerminalSessionOutcome(TerminalSessionStatus.Completed);
         }
@@ -40,14 +38,15 @@ internal static class TuiApplication
         return Report(TerminalSessionStatus.Failed, options.Error);
     }
 
-    private static void RunSession(Func<IApplication> createApplication)
+    internal static void RunSession(Func<IApplication> createApplication, Func<ServiceProvider> createServices)
     {
+        using ServiceProvider services = createServices();
         Task pending = Task.CompletedTask;
         try
         {
             using IApplication app = createApplication();
             app.Init();
-            ExplorerDispatcher explorer = new(new WorkspaceScanner(), new CSharpFileWriter(), new ZedEditor());
+            WorkspaceMediator explorer = services.GetRequiredService<WorkspaceMediator>();
             using SolutionExplorerWindow window = new(app, explorer, Directory.GetCurrentDirectory());
             app.Keyboard.KeyBindings.AddApp(Key.Esc, null, Command.Quit);
             try

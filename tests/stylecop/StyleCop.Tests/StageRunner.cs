@@ -10,7 +10,7 @@ namespace konstitech.DotNetDeck.StyleCop.Tests;
 
 internal static class StageRunner
 {
-    internal static async Task<StageResult> Run(ProcessStartInfo command, StageInterruption interruption, StageObservation? observation = null)
+    internal static async Task<StageResult> Run(ProcessStartInfo command, StageInterruption interruption, StageObservation? observation)
     {
         if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
         {

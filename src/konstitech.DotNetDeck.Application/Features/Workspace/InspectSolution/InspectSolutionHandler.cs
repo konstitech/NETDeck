@@ -1,7 +1,16 @@
+using Mediator;
+
 namespace konstitech.DotNetDeck.Application.Features.Workspace.InspectSolution;
 
-internal static class InspectSolutionHandler
+internal sealed class InspectSolutionHandler : IQueryHandler<InspectSolutionQuery, ExplorerResult<WorkspaceNode>>
 {
-    internal static ExplorerResult<WorkspaceNode> Handle(InspectSolutionQuery query, IWorkspaceExplorer workspace, CancellationToken cancellationToken) =>
-        workspace.Inspect(query, cancellationToken);
+    private readonly IWorkspaceExplorer _workspace;
+
+    public InspectSolutionHandler(IWorkspaceExplorer workspace)
+    {
+        _workspace = workspace;
+    }
+
+    public ValueTask<ExplorerResult<WorkspaceNode>> Handle(InspectSolutionQuery query, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(_workspace.Inspect(query, cancellationToken));
 }

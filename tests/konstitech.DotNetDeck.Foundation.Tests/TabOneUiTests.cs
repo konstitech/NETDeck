@@ -1,9 +1,11 @@
 using konstitech.DotNetDeck.Application.Features.Workspace;
+using konstitech.DotNetDeck.Application.Features.Workspace.CreateCSharpType;
 using konstitech.DotNetDeck.Application.Features.Workspace.InspectSolution;
 using konstitech.DotNetDeck.Application.Features.Workspace.OpenFile;
 using konstitech.DotNetDeck.Infrastructure.Features.Workspace.Browse;
 using konstitech.DotNetDeck.Infrastructure.Features.Workspace.CreateCSharpType;
 using konstitech.DotNetDeck.Tui.Features.Workspace;
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
@@ -18,14 +20,15 @@ public class TabOneUiTests
     public async Task SingleSolutionLoadsTreeAndSelectingProjectEnablesScaffolding()
     {
         using var fixture = new TabOneFixture();
-        fixture.Project();
+        fixture.Project(TabOneFixture.StandardProjectPath, TabOneFixture.StandardProjectProperties);
         string existing = fixture.Save("App/Existing.cs", "class Existing { }");
         fixture.Solution("App/App.csproj");
         var app = Substitute.For<IApplication>();
         Func<bool>? timer = null;
         app.AddTimeout(Arg.Any<TimeSpan>(), Arg.Any<Func<bool>>()).Returns(call => { timer = call.Arg<Func<bool>>(); return new object(); });
         var editor = new CapturingEditor();
-        using var window = new SolutionExplorerWindow(app, new(new WorkspaceScanner(), new CSharpFileWriter(), editor), fixture.Root);
+        using var services = WorkspaceServices.Create(collection => collection.AddSingleton<IEditor>(editor));
+        using var window = new SolutionExplorerWindow(app, services.GetRequiredService<konstitech.DotNetDeck.Tui.Generated.Mediator>(), fixture.Root);
         try
         {
             window.Start();
@@ -48,12 +51,13 @@ public class TabOneUiTests
     {
         using var fixture = new TabOneFixture();
         fixture.Save("A.slnx", "<Solution>");
-        fixture.Project();
+        fixture.Project(TabOneFixture.StandardProjectPath, TabOneFixture.StandardProjectProperties);
         fixture.Save("Z.slnx", "<Solution><Project Path=\"App/App.csproj\" /></Solution>");
         var app = Substitute.For<IApplication>();
         Func<bool>? timer = null;
         app.AddTimeout(Arg.Any<TimeSpan>(), Arg.Any<Func<bool>>()).Returns(call => { timer = call.Arg<Func<bool>>(); return new object(); });
-        using var window = new SolutionExplorerWindow(app, new(new WorkspaceScanner(), new CSharpFileWriter(), new CapturingEditor()), fixture.Root);
+        using var services = WorkspaceServices.Create(collection => collection.AddSingleton<IEditor>(new CapturingEditor()));
+        using var window = new SolutionExplorerWindow(app, services.GetRequiredService<konstitech.DotNetDeck.Tui.Generated.Mediator>(), fixture.Root);
         try
         {
             window.Start();
@@ -81,7 +85,7 @@ public class TabOneUiTests
     public async Task ModalCancellationDoesNotWriteOrOpenAndConfirmationSelectsCommittedFile(ExplorerError editorError)
     {
         using var fixture = new TabOneFixture();
-        fixture.Project();
+        fixture.Project(TabOneFixture.StandardProjectPath, TabOneFixture.StandardProjectProperties);
         fixture.Solution("App/App.csproj");
         var editor = new CapturingEditor { Error = editorError };
         var app = Substitute.For<IApplication>();
@@ -99,7 +103,8 @@ public class TabOneUiTests
             else dialog.Buttons.Single(button => button.Id == "cancel-type").InvokeCommand(Command.Accept);
             return null;
         });
-        using var window = new SolutionExplorerWindow(app, new(new WorkspaceScanner(), new CSharpFileWriter(), editor), fixture.Root);
+        using var services = WorkspaceServices.Create(collection => collection.AddSingleton<IEditor>(editor));
+        using var window = new SolutionExplorerWindow(app, services.GetRequiredService<konstitech.DotNetDeck.Tui.Generated.Mediator>(), fixture.Root);
         try
         {
             window.Start();
@@ -131,7 +136,7 @@ public class TabOneUiTests
     public async Task FailedCleanupShowsErrorWithoutPublishingPartialFileInTree()
     {
         using var fixture = new TabOneFixture();
-        fixture.Project();
+        fixture.Project(TabOneFixture.StandardProjectPath, TabOneFixture.StandardProjectProperties);
         fixture.Solution("App/App.csproj");
         var editor = new CapturingEditor();
         var app = Substitute.For<IApplication>();
@@ -146,7 +151,12 @@ public class TabOneUiTests
         });
         int deletes = 0;
         var writer = new CSharpFileWriter(TabOneScaffoldingTests.OpenPartialFile, _ => { deletes++; throw new UnauthorizedAccessException(); });
-        using var window = new SolutionExplorerWindow(app, new(new WorkspaceScanner(), writer, editor), fixture.Root);
+        using var services = WorkspaceServices.Create(collection =>
+        {
+            collection.AddSingleton<ICSharpFileWriter>(writer);
+            collection.AddSingleton<IEditor>(editor);
+        });
+        using var window = new SolutionExplorerWindow(app, services.GetRequiredService<konstitech.DotNetDeck.Tui.Generated.Mediator>(), fixture.Root);
         try
         {
             window.Start();
@@ -162,6 +172,54 @@ public class TabOneUiTests
             await Assert.That(editor.Calls).IsEmpty();
         }
         finally { await window.Stop(); }
+    }
+
+    [Test]
+    public async Task ExplicitFileOpenDoesNotBlockAndStopAwaitsEditor()
+    {
+        using var fixture = new TabOneFixture();
+        fixture.Project(TabOneFixture.StandardProjectPath, TabOneFixture.StandardProjectProperties);
+        string file = fixture.Save("App/Existing.cs", "class Existing {}");
+        fixture.Solution("App/App.csproj");
+        var editor = new BlockingEditor();
+        var app = Substitute.For<IApplication>();
+        Func<bool>? timer = null;
+        object timeout = new();
+        app.AddTimeout(Arg.Any<TimeSpan>(), Arg.Any<Func<bool>>()).Returns(call => { timer = call.Arg<Func<bool>>(); return timeout; });
+        using var services = WorkspaceServices.Create(collection => collection.AddSingleton<IEditor>(editor));
+        using var window = new SolutionExplorerWindow(app, services.GetRequiredService<konstitech.DotNetDeck.Tui.Generated.Mediator>(), fixture.Root);
+        Task? stopping = null;
+        try
+        {
+            window.Start();
+            var tree = Find<SolutionTree>(window, "solution-tree");
+            await PumpUntil(() => tree.Objects?.Count() == 1, () => timer?.Invoke());
+            var project = (TreeNode)((TreeNode)tree.Objects!.Single()).Children.Single();
+            tree.SelectedObject = (TreeNode)project.Children.Single(node => ((WorkspaceNode)((TreeNode)node).Tag!).FullPath == file);
+            await Assert.That(tree.NewKeyDownEvent(Key.Enter)).IsTrue();
+            var entered = await editor.Entered.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(entered.WorkspaceRoot).IsEqualTo(fixture.Root);
+            await Assert.That(entered.FilePath).IsEqualTo(file);
+            await Assert.That(entered.Line).IsEqualTo(1);
+            await Assert.That(editor.Calls).IsEqualTo(1);
+            await Assert.That(Find<Button>(window, "reload").Enabled).IsFalse();
+            await Assert.That(timer!()).IsTrue();
+            await Assert.That(Find<Button>(window, "reload").Enabled).IsFalse();
+            string status = Find<Label>(window, "explorer-status").Text.ToString();
+            stopping = window.Stop();
+            await editor.CancellationObserved.WaitAsync(TimeSpan.FromSeconds(5));
+            app.Received(1).RemoveTimeout(timeout);
+            await Assert.That(stopping.IsCompleted).IsFalse();
+            editor.Complete();
+            await stopping.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(Find<Label>(window, "explorer-status").Text.ToString()).IsEqualTo(status);
+        }
+        finally
+        {
+            editor.Complete();
+            if (stopping is null) await window.Stop();
+            else await stopping;
+        }
     }
 
     private static async Task PumpUntil(Func<bool> complete, Action poll)
