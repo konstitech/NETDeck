@@ -2,7 +2,7 @@
 
 ## Status
 
-This repository initializes the four planned .NET layer projects and a real Terminal.Gui lifecycle with a quit surface. The Domain, Application and Infrastructure class-library boundaries are intentionally empty; they are not working product capabilities. The four functional tabs and Zed integration are not implemented. Author: konstitech.
+.NETDeck provides a Solution Explorer for browsing .NET solutions, opening files in Zed, and creating C# types. The other planned tabs are not implemented. Author: konstitech.
 
 ## Prerequisites
 
@@ -18,6 +18,12 @@ dotnet run --project src/konstitech.DotNetDeck.Tui/konstitech.DotNetDeck.Tui.csp
 ```
 
 Press Esc or activate Quit with mouse or keyboard to end the session. Naming the binary `dotnet-deck` does not install a `dotnet deck` global tool.
+
+Start .NETDeck with the current directory set to the directory containing your `.slnx` or `.sln` file. If multiple solutions are present, choose one and activate **Open Solution**. Use the tree's arrow keys to navigate and expand nodes; press Enter or click a file to open it in Zed. The Zed CLI must be installed on `PATH`.
+
+Select a C# project or folder and press F2 or activate **New C# Type**. Choose a kind, enter a valid C# type name, and choose **Create**. The file is created without overwriting existing files and opened in Zed; if Zed cannot be launched, the created file remains in the tree. Choose **Cancel** or press Esc to dismiss the dialog. **Reload** re-discovers solutions and project files.
+
+The explorer reads solution and project metadata without building projects. Conditional or imported MSBuild metadata and linked paths may be unavailable; correct the project metadata when the explorer reports an issue. Namespace components must be valid portable C# identifiers.
 
 The internal session returns a value-based outcome mapped to process exit code 0 on normal exit, 2 for any arguments or redirected input/output, and 1 on a runtime failure. Diagnostics are written to standard error after cleanup is attempted; no application output is written during the terminal run loop. If native cleanup itself fails, restoration cannot be guaranteed; abrupt termination cannot be compensated. A failure writing the diagnostic may propagate. No state or log directory is created.
 

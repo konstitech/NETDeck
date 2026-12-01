@@ -1,10 +1,14 @@
 using System.Diagnostics;
+using konstitech.DotNetDeck.Application.Features.Workspace;
+using konstitech.DotNetDeck.Infrastructure.Features.Workspace.Browse;
+using konstitech.DotNetDeck.Infrastructure.Features.Workspace.CreateCSharpType;
+using konstitech.DotNetDeck.Infrastructure.Features.Workspace.OpenFile;
+using konstitech.DotNetDeck.Tui.Features.Workspace;
 using Terminal.Gui.App;
 using Terminal.Gui.Input;
-using Terminal.Gui.ViewBase;
-using Terminal.Gui.Views;
 
 namespace konstitech.DotNetDeck.Tui;
+
 
 internal static class TuiApplication
 {
@@ -12,32 +16,19 @@ internal static class TuiApplication
 
     internal static TerminalSessionOutcome Run(
         ReadOnlySpan<string> args,
-        bool isInputRedirected,
-        bool isOutputRedirected,
-        Func<IApplication> createApplication,
-        TextWriter error)
+        TerminalSessionOptions options,
+        Func<IApplication> createApplication)
     {
         if (args.Length != 0)
-            return Report(TerminalSessionStatus.UnsupportedArguments, error);
+            return Report(TerminalSessionStatus.UnsupportedArguments, options.Error);
 
-        if (isInputRedirected || isOutputRedirected)
-            return Report(TerminalSessionStatus.NonInteractiveTerminal, error);
+        if (options.IsInputRedirected || options.IsOutputRedirected)
+            return Report(TerminalSessionStatus.NonInteractiveTerminal, options.Error);
 
         using Activity? activity = Activities.StartActivity("dotnetdeck.tui.session", ActivityKind.Internal);
         try
         {
-            using (IApplication app = createApplication())
-            {
-                app.Init();
-                using Window window = new() { Title = ".NETDeck", Width = Dim.Fill(), Height = Dim.Fill() };
-                window.Add(new Label { X = 1, Y = 1, Text = "Project tools are not implemented yet. Press Esc or Quit to exit." });
-                Button quit = new() { X = 1, Y = 3, Text = "_Quit" };
-                window.Add(quit);
-                quit.Accepting += (_, _) => app.RequestStop();
-                app.Keyboard.KeyBindings.AddApp(Key.Esc, null, Command.Quit);
-                app.Run(window);
-            }
-
+            RunSession(createApplication);
             activity?.SetStatus(ActivityStatusCode.Ok);
             return new TerminalSessionOutcome(TerminalSessionStatus.Completed);
         }
@@ -46,7 +37,33 @@ internal static class TuiApplication
             activity?.SetStatus(ActivityStatusCode.Error, "terminal_failure");
         }
 
-        return Report(TerminalSessionStatus.Failed, error);
+        return Report(TerminalSessionStatus.Failed, options.Error);
+    }
+
+    private static void RunSession(Func<IApplication> createApplication)
+    {
+        Task pending = Task.CompletedTask;
+        try
+        {
+            using IApplication app = createApplication();
+            app.Init();
+            ExplorerDispatcher explorer = new(new WorkspaceScanner(), new CSharpFileWriter(), new ZedEditor());
+            using SolutionExplorerWindow window = new(app, explorer, Directory.GetCurrentDirectory());
+            app.Keyboard.KeyBindings.AddApp(Key.Esc, null, Command.Quit);
+            try
+            {
+                window.Start();
+                app.Run(window);
+            }
+            finally
+            {
+                pending = window.Stop();
+            }
+        }
+        finally
+        {
+            pending.GetAwaiter().GetResult();
+        }
     }
 
     private static TerminalSessionOutcome Report(TerminalSessionStatus status, TextWriter error)

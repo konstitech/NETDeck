@@ -3,6 +3,7 @@ using System.Text;
 using konstitech.DotNetDeck.Tui;
 using NSubstitute;
 using Terminal.Gui.App;
+using Terminal.Gui.ViewBase;
 using Terminal.Gui.Input;
 using Terminal.Gui.Views;
 
@@ -23,8 +24,8 @@ public class TuiApplicationTests
         var calls = new List<string>();
         bool windowDisposing = false;
         string? title = null;
-        string[]? texts = null;
-        Type[]? types = null;
+        bool hasExplorer = false;
+        bool hasQuit = false;
         app.Init(null).Returns(_ => { calls.Add("init"); return app; });
         app.Run(Arg.Any<IRunnable>(), null).Returns(info =>
         {
@@ -32,22 +33,20 @@ public class TuiApplicationTests
             var window = (Window)info[0];
             window.Disposing += (_, _) => windowDisposing = true;
             title = window.Title.ToString();
-            texts = window.SubViews.Select(v => v.Text.ToString()).ToArray();
-            types = window.SubViews.Select(v => v.GetType()).ToArray();
+            hasExplorer = HasExplorer(window);
+            hasQuit = FindQuit(window);
             return null;
         });
         app.When(x => x.Dispose()).Do(_ => calls.Add(windowDisposing ? "dispose-after-window" : "dispose-before-window"));
         int factories = 0;
         using var error = new StringWriter();
-        var result = TuiApplication.Run([], false, false, () => { factories++; return app; }, error);
-        await AssertOutcomeAsync(result, TerminalSessionStatus.Completed, true, 0, null);
+        var result = TuiApplication.Run([], new(false, false, error), () => { factories++; return app; });
+        await AssertOutcomeAsync(result, TerminalSessionStatus.Completed, (0, null));
         await Assert.That(factories).IsEqualTo(1);
         await Assert.That(calls.SequenceEqual(new[] { "init", "run", "dispose-after-window" })).IsTrue();
         await Assert.That(title).IsEqualTo(".NETDeck");
-        await Assert.That(types).IsNotNull();
-        await Assert.That(types!.SequenceEqual(new[] { typeof(Label), typeof(Button) })).IsTrue();
-        await Assert.That(texts).IsNotNull();
-        await Assert.That(texts!.SequenceEqual(new[] { "Project tools are not implemented yet. Press Esc or Quit to exit.", "_Quit" })).IsTrue();
+        await Assert.That(hasExplorer).IsTrue();
+        await Assert.That(hasQuit).IsTrue();
         await Assert.That(windowDisposing).IsTrue();
         await Assert.That(error.ToString()).IsEmpty();
         app.Received(1).Init(null);
@@ -62,12 +61,12 @@ public class TuiApplicationTests
         app.Run(Arg.Any<IRunnable>(), null).Returns(info =>
         {
             var window = (Window)info[0];
-            var button = window.SubViews.OfType<Button>().Single();
+            var button = FindButton(window, "quit");
             button.InvokeCommand(Command.Accept);
             return null;
         });
         using var error = new StringWriter();
-        var result = TuiApplication.Run([], false, false, () => app, error);
+        var result = TuiApplication.Run([], new(false, false, error), () => app);
         await Assert.That(result.IsSuccess).IsTrue();
         app.Received(1).RequestStop();
         await Assert.That(app.Keyboard.KeyBindings.GetCommands(Key.Esc).SequenceEqual(new[] { Command.Quit })).IsTrue();
@@ -82,8 +81,8 @@ public class TuiApplicationTests
         string[] args = second is null ? [first] : [first, second];
         using var listener = Listen(out var activities);
         using var error = new StringWriter();
-        var result = TuiApplication.Run(args, false, false, () => throw new InvalidOperationException(), error);
-        await AssertOutcomeAsync(result, TerminalSessionStatus.UnsupportedArguments, false, 2, Arguments);
+        var result = TuiApplication.Run(args, new(false, false, error), () => throw new InvalidOperationException());
+        await AssertOutcomeAsync(result, TerminalSessionStatus.UnsupportedArguments, (2, Arguments));
         await Assert.That(error.ToString()).IsEqualTo(Arguments + error.NewLine);
         await Assert.That(activities).IsEmpty();
     }
@@ -96,8 +95,8 @@ public class TuiApplicationTests
     {
         using var listener = Listen(out var activities);
         using var error = new StringWriter();
-        var result = TuiApplication.Run([], input, output, () => throw new InvalidOperationException(), error);
-        await AssertOutcomeAsync(result, TerminalSessionStatus.NonInteractiveTerminal, false, 2, Redirected);
+        var result = TuiApplication.Run([], new(input, output, error), () => throw new InvalidOperationException());
+        await AssertOutcomeAsync(result, TerminalSessionStatus.NonInteractiveTerminal, (2, Redirected));
         await Assert.That(error.ToString()).IsEqualTo(Redirected + error.NewLine);
         await Assert.That(activities).IsEmpty();
     }
@@ -110,8 +109,8 @@ public class TuiApplicationTests
     {
         using var listener = Listen(out var activities);
         using var error = new StringWriter();
-        var result = TuiApplication.Run(["secret"], input, output, () => throw new InvalidOperationException(), error);
-        await AssertOutcomeAsync(result, TerminalSessionStatus.UnsupportedArguments, false, 2, Arguments);
+        var result = TuiApplication.Run(["secret"], new(input, output, error), () => throw new InvalidOperationException());
+        await AssertOutcomeAsync(result, TerminalSessionStatus.UnsupportedArguments, (2, Arguments));
         await Assert.That(error.ToString()).IsEqualTo(Arguments + error.NewLine);
         await Assert.That(activities).IsEmpty();
     }
@@ -124,7 +123,7 @@ public class TuiApplicationTests
         app.Init(null).Returns(_ => throw new InvalidOperationException("secret"));
         app.When(x => x.Dispose()).Do(_ => disposed = true);
         using var error = new RecordingWriter(() => disposed);
-        var result = TuiApplication.Run([], false, false, () => app, error);
+        var result = TuiApplication.Run([], new(false, false, error), () => app);
         await AssertFailureAsync(result, error);
         await Assert.That(error.CleanupObserved).IsTrue();
         app.Received(1).Init(null);
@@ -140,7 +139,7 @@ public class TuiApplicationTests
         app.Run(Arg.Any<IRunnable>(), null).Returns(info => { var window = (Window)info[0]; window.Disposing += (_, _) => windowDisposing = true; throw new InvalidOperationException("secret"); });
         app.When(x => x.Dispose()).Do(_ => { disposed = true; windowDisposedAtAppDispose = windowDisposing; });
         using var error = new RecordingWriter(() => disposed);
-        var result = TuiApplication.Run([], false, false, () => app, error);
+        var result = TuiApplication.Run([], new(false, false, error), () => app);
         await AssertFailureAsync(result, error);
         await Assert.That(windowDisposing).IsTrue();
         await Assert.That(windowDisposedAtAppDispose).IsTrue();
@@ -158,8 +157,8 @@ public class TuiApplicationTests
         int attempts = 0;
         app.When(x => x.Dispose()).Do(_ => { attempts++; throw new InvalidOperationException("secret"); });
         using var error = new StringWriter();
-        var result = TuiApplication.Run([], false, false, () => factoryFails ? throw new InvalidOperationException("secret") : app, error);
-        await AssertOutcomeAsync(result, TerminalSessionStatus.Failed, false, 1, Failed);
+        var result = TuiApplication.Run([], new(false, false, error), () => factoryFails ? throw new InvalidOperationException("secret") : app);
+        await AssertOutcomeAsync(result, TerminalSessionStatus.Failed, (1, Failed));
         await Assert.That(error.ToString()).IsEqualTo(Failed + error.NewLine);
         await Assert.That(attempts).IsEqualTo(factoryFails ? 0 : 1);
         if (factoryFails)
@@ -170,16 +169,16 @@ public class TuiApplicationTests
     }
 
     [Test]
-    [TUnit.Core.Arguments(0, true, 0, null)]
-    [TUnit.Core.Arguments(1, false, 2, Arguments)]
-    [TUnit.Core.Arguments(2, false, 2, Redirected)]
-    [TUnit.Core.Arguments(3, false, 1, Failed)]
-    [TUnit.Core.Arguments(999, false, 1, Failed)]
-    public async Task OutcomeMapsEveryStatusWithoutThrowing(int value, bool success, int code, string? diagnostic)
+    [TUnit.Core.Arguments(0, 0, null)]
+    [TUnit.Core.Arguments(1, 2, Arguments)]
+    [TUnit.Core.Arguments(2, 2, Redirected)]
+    [TUnit.Core.Arguments(3, 1, Failed)]
+    [TUnit.Core.Arguments(999, 1, Failed)]
+    public async Task OutcomeMapsEveryStatusWithoutThrowing(int value, int exitCode, string? diagnostic)
     {
         var status = (TerminalSessionStatus)value;
-        await AssertOutcomeAsync(new(status), status, success, code, diagnostic);
-        await AssertOutcomeAsync(default, TerminalSessionStatus.Completed, true, 0, null);
+        await AssertOutcomeAsync(new(status), status, (exitCode, diagnostic));
+        await AssertOutcomeAsync(default, TerminalSessionStatus.Completed, (0, null));
     }
 
     [Test]
@@ -192,13 +191,13 @@ public class TuiApplicationTests
         var app = CreateApp();
         app.When(x => x.Dispose()).Do(_ => disposed = true);
         using var error = new StringWriter();
-        var success = TuiApplication.Run([], false, false, () => app, error);
+        var success = TuiApplication.Run([], new(false, false, error), () => app);
         await Assert.That(disposed).IsTrue();
         await Assert.That(success.IsSuccess).IsTrue();
         var failedApp = CreateApp();
         failedApp.Run(Arg.Any<IRunnable>(), null).Returns(_ => throw new InvalidOperationException("secret"));
         failedApp.When(x => x.Dispose()).Do(_ => failedDisposed = true);
-        var failure = TuiApplication.Run([], false, false, () => failedApp, error);
+        var failure = TuiApplication.Run([], new(false, false, error), () => failedApp);
         await Assert.That(failedDisposed).IsTrue();
         await Assert.That(failure.IsSuccess).IsFalse();
         await Assert.That(activities.Count).IsEqualTo(2);
@@ -226,10 +225,30 @@ public class TuiApplicationTests
         app.When(x => x.Dispose()).Do(_ => disposed = true);
         app.Init(null).Returns(_ => throw new InvalidOperationException("secret"));
         using var error = new ThrowingWriter();
-        await Assert.That(() => TuiApplication.Run(path == 0 ? ["arg"] : [], path == 1, false, () => app, error)).ThrowsExactly<IOException>();
+        await Assert.That(() => TuiApplication.Run(path == 0 ? ["arg"] : [], new(path == 1, false, error), () => app)).ThrowsExactly<IOException>();
         await Assert.That(error.Attempts).IsEqualTo(1);
         await Assert.That(disposed).IsEqualTo(path == 2);
     }
+
+    private static bool HasExplorer(View view) =>
+        view.Title.ToString().Contains("Solution Explorer", StringComparison.Ordinal)
+        || view.SubViews.Any(HasExplorer);
+
+    private static bool FindQuit(View view) => view.Id == "quit" || view.SubViews.Any(FindQuit);
+
+    private static Button FindButton(View view, string id)
+    {
+        if (view is Button button && view.Id == id) return button;
+        foreach (var child in view.SubViews)
+        {
+            if (ContainsButton(child, id)) return FindButton(child, id);
+        }
+        throw new InvalidOperationException($"Button {id} not found.");
+    }
+
+    private static bool ContainsButton(View view, string id) =>
+        (view is Button && view.Id == id) || view.SubViews.Any(child => ContainsButton(child, id));
+
 
     private static IApplication CreateApp()
     {
@@ -250,30 +269,19 @@ public class TuiApplicationTests
         return listener;
     }
 
-    private static async Task AssertOutcomeAsync(TerminalSessionOutcome result, TerminalSessionStatus status, bool success, int exitCode, string? diagnostic)
+    private static async Task AssertOutcomeAsync(TerminalSessionOutcome result, TerminalSessionStatus status, (int ExitCode, string? Diagnostic) expected)
     {
         await Assert.That(result.Status).IsEqualTo(status);
-        await Assert.That(result.IsSuccess).IsEqualTo(success);
-        await Assert.That(result.ExitCode).IsEqualTo(exitCode);
-        await Assert.That(result.Diagnostic).IsEqualTo(diagnostic);
+        await Assert.That(result.IsSuccess).IsEqualTo(expected.ExitCode == 0);
+        await Assert.That(result.ExitCode).IsEqualTo(expected.ExitCode);
+        await Assert.That(result.Diagnostic).IsEqualTo(expected.Diagnostic);
     }
 
     private static async Task AssertFailureAsync(TerminalSessionOutcome result, StringWriter writer)
     {
-        await AssertOutcomeAsync(result, TerminalSessionStatus.Failed, false, 1, Failed);
+        await AssertOutcomeAsync(result, TerminalSessionStatus.Failed, (1, Failed));
         await Assert.That(writer.ToString()).IsEqualTo(Failed + writer.NewLine);
     }
 
-    private sealed class RecordingWriter(Func<bool> cleanup) : StringWriter
-    {
-        public bool CleanupObserved { get; private set; }
-        public override void WriteLine(string? value) { CleanupObserved = cleanup(); base.WriteLine(value); }
-    }
 
-    private sealed class ThrowingWriter : TextWriter
-    {
-        public override Encoding Encoding => Encoding.UTF8;
-        public int Attempts { get; private set; }
-        public override void WriteLine(string? value) { Attempts++; throw new IOException("sink failure"); }
-    }
 }

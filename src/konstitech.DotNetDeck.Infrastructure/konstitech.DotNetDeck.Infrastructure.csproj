@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../konstitech.DotNetDeck.Application/konstitech.DotNetDeck.Application.csproj" />
+    <InternalsVisibleTo Include="konstitech.DotNetDeck.Foundation.Tests" />
   </ItemGroup>
 </Project>

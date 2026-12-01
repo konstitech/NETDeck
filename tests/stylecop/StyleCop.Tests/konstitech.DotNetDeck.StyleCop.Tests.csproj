@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>konstitech.DotNetDeck.StyleCop.Tests</RootNamespace>
+    <OutputType>Exe</OutputType>
+    <IsTestProject>true</IsTestProject>
+    <IsAotCompatible>false</IsAotCompatible>
+    <PublishAot>false</PublishAot>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" PrivateAssets="all" />
+    <ProjectReference Include="../StageHost/konstitech.DotNetDeck.StyleCop.StageHost.csproj" />
+  </ItemGroup>
+</Project>

@@ -31,7 +31,7 @@ dotnet run --project tests/konstitech.DotNetDeck.Foundation.Tests/konstitech.Dot
 dotnet publish src/konstitech.DotNetDeck.Tui/konstitech.DotNetDeck.Tui.csproj -c Release -r linux-x64 -o artifacts/linux-x64
 ```
 
-The TUI requires interactive stdin and stdout, accepts no arguments, and exits via Esc or Quit. Publish on a host compatible with the target RID. There is no separate configured lint command; the Release build treats warnings as errors.
+The TUI requires interactive stdin and stdout, accepts no arguments, and exits via Esc or Quit. Publish on a host compatible with the target RID. There is no separate configured lint command; builds treat warnings as errors in all configurations.
 
 ## Code Conventions & Common Patterns
 
@@ -40,13 +40,15 @@ The TUI requires interactive stdin and stdout, accepts no arguments, and exits v
 - Use the existing `Func<IApplication>` and `TextWriter` injection seams for terminal tests. There is no DI container, async workflow, persistence, or state store yet; do not assume one exists.
 - Keep NuGet versions in `Directory.Packages.props`, not individual project references. Maintain NativeAOT and trimming compatibility; TUI publish treats AOT/linker warnings as errors.
 - Session activity instrumentation exists, but no telemetry exporter is configured. Avoid claiming it is collected by default.
+- Builds enforce StyleCop SA1002 (semicolon spacing) and SA1129 (use `default` for value types); generated C# suffixes are classified as generated. Documentation and file headers are deliberately deferred. New or changed declarations may have at most three parameters. For optional focused policy acceptance on Linux or macOS, run `dotnet run --project tests/stylecop/StyleCop.Tests/konstitech.DotNetDeck.StyleCop.Tests.csproj -c Release -- --treenode-filter '/*/konstitech.DotNetDeck.StyleCop.Tests/*/*'`; it is not a build prerequisite.
 
 ## Important Files
 
 - `src/konstitech.DotNetDeck.Tui/Program.cs`, `TuiApplication.cs`, `TerminalSessionOutcome.cs` — entry point, lifecycle and outcome contract.
 - `dotnet-deck.slnx`, `global.json`, `Directory.Build.props`, `Directory.Packages.props` — solution, SDK, shared compiler settings and package versions.
-- `.github/workflows/native-aot.yml`, `.woodpecker/linux.yaml` — CI verification; GitHub Actions does not run the Go infrastructure suite.
+- `.github/workflows/native-aot.yml`, `.woodpecker/linux.yaml` — independent CI pipelines; both run the Go infrastructure suite on Linux.
 - `infra/woodpecker/main.go`, `docs/woodpecker-linux.md` — infrastructure preflight and operational instructions.
+- `.github/scripts/linux-artifact.sh` — Linux artifact packaging and verification.
 
 ## Runtime/Tooling Preferences
 

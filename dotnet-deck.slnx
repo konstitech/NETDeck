@@ -7,5 +7,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/konstitech.DotNetDeck.Foundation.Tests/konstitech.DotNetDeck.Foundation.Tests.csproj" />
+    <Project Path="tests/konstitech.DotNetDeck.EditorProbe/konstitech.DotNetDeck.EditorProbe.csproj" />
   </Folder>
 </Solution>

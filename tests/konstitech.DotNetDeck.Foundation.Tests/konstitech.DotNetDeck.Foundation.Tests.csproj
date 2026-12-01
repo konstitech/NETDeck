@@ -11,5 +11,14 @@
     <PackageReference Include="TUnit" PrivateAssets="all" />
     <PackageReference Include="NSubstitute" />
     <ProjectReference Include="../../src/konstitech.DotNetDeck.Tui/konstitech.DotNetDeck.Tui.csproj" />
+    <ProjectReference Include="../konstitech.DotNetDeck.EditorProbe/konstitech.DotNetDeck.EditorProbe.csproj" />
+    <Reference Include="Microsoft.CodeAnalysis">
+      <HintPath>$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="Microsoft.CodeAnalysis.CSharp">
+      <HintPath>$(MSBuildToolsPath)/Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
   </ItemGroup>
 </Project>
