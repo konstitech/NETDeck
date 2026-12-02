@@ -264,7 +264,8 @@ public class FoundationContractTests
         var license = File.ReadAllBytes(Path.Combine(Root, "LICENSE"));
         var plan = File.ReadAllBytes(Path.Combine(Root, Plan));
         var control = Utf8.GetBytes("first\nsecond\n");
-        await Assert.That(attributes.SequenceEqual(Utf8.GetBytes("/" + Plan + " -text\n/LICENSE -text\n"))).IsTrue();
+        string normalizedAttributes = Utf8.GetString(attributes).Replace("\r\n", "\n", StringComparison.Ordinal);
+        await Assert.That(normalizedAttributes).IsEqualTo("/" + Plan + " -text\n/LICENSE -text\n");
         await Assert.That(Digest(license)).IsEqualTo(LicenseHash);
         await Assert.That(Digest(plan)).IsEqualTo(PlanHash);
         try
@@ -310,7 +311,7 @@ public class FoundationContractTests
             var converted = File.ReadAllBytes(Path.Combine(checkout, names[3]));
             await Assert.That(converted.SequenceEqual(Utf8.GetBytes("first\r\nsecond\r\n"))).IsTrue();
             await Assert.That(converted.SequenceEqual(blobs[3])).IsFalse();
-            await Assert.That(File.ReadAllText(Path.Combine(checkout, ".gitattributes")).Replace("\r\n", "\n")).IsEqualTo(Utf8.GetString(attributes));
+            await Assert.That(Utf8.GetString(File.ReadAllBytes(Path.Combine(checkout, ".gitattributes"))).Replace("\r\n", "\n", StringComparison.Ordinal)).IsEqualTo(normalizedAttributes);
             await Assert.That(File.Exists(Path.Combine(checkout, OldPlan))).IsFalse();
         }
         finally

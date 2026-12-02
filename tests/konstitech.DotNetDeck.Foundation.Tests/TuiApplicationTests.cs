@@ -435,7 +435,8 @@ public class TuiApplicationTests
     {
         using var fixture = new TabOneFixture();
         fixture.Project(TabOneFixture.StandardProjectPath, TabOneFixture.StandardProjectProperties);
-        string file = fixture.Save("App/Existing.cs", "class Existing {}");
+        const string relativeFile = "App/Existing.cs";
+        fixture.Save(relativeFile, "class Existing {}");
         fixture.Solution("App/App.csproj");
         var capture = new LogRecordCapture();
         using var logging = Capture(capture);
@@ -451,6 +452,7 @@ public class TuiApplicationTests
         try
         {
             Directory.SetCurrentDirectory(fixture.Root);
+            string file = Path.Combine(Directory.GetCurrentDirectory(), relativeFile.Replace('/', Path.DirectorySeparatorChar));
             Console.SetOut(output);
             Console.SetError(consoleError);
             app.Run(Arg.Any<IRunnable>(), null).Returns(call =>
