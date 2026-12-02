@@ -2,6 +2,8 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using konstitech.DotNetDeck.Application.Features.Workspace;
 using konstitech.DotNetDeck.Application.Features.Workspace.InspectSolution;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace konstitech.DotNetDeck.Infrastructure.Features.Workspace.Browse;
 
@@ -18,6 +20,27 @@ public sealed partial class WorkspaceScanner : IWorkspaceExplorer
     private static readonly string[] ExcludedDirectories = [".git", ".vs", "bin", "obj"];
     private static readonly StringComparer NameComparer = StringComparer.OrdinalIgnoreCase;
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    private const string InspectOperation = "inspect";
+    private const string ProjectPathStage = "project_path";
+    private const string ProjectMetadataStage = "project_metadata";
+    private const string ProjectDirectoryStage = "project_directory";
+    private const string NestedDirectoryStage = "nested_directory";
+    private const string DirectoryLinkStage = "directory_link";
+    private static readonly EventId WorkspaceFailureRecovered = new(1100, "WorkspaceFailureRecovered");
+    private static readonly Action<ILogger, string, string, string, Exception?> RecoveredFailure =
+        LoggerMessage.Define<string, string, string>(LogLevel.Warning, WorkspaceFailureRecovered, "Workspace {Operation} recovered from {ErrorCode} at {Stage}.");
+    private readonly ILogger<WorkspaceScanner> logger;
+    private readonly Func<string, IEnumerable<string>> enumerateEntries;
+
+    public WorkspaceScanner() : this(NullLogger<WorkspaceScanner>.Instance) { }
+
+    public WorkspaceScanner(ILogger<WorkspaceScanner> logger) : this(logger, Directory.EnumerateFileSystemEntries) { }
+
+    internal WorkspaceScanner(ILogger<WorkspaceScanner> logger, Func<string, IEnumerable<string>> enumerateEntries)
+    {
+        this.logger = logger;
+        this.enumerateEntries = enumerateEntries;
+    }
 
     public ExplorerResult<IReadOnlyList<string>> ListSolutions(string workspaceRoot, CancellationToken cancellationToken)
     {
@@ -26,7 +49,7 @@ public sealed partial class WorkspaceScanner : IWorkspaceExplorer
         {
             List<string> solutions = [];
             int count = 0;
-            foreach (string path in Directory.EnumerateFileSystemEntries(workspaceRoot))
+            foreach (string path in enumerateEntries(workspaceRoot))
             {
                 if (cancellationToken.IsCancellationRequested) return ExplorerResult<IReadOnlyList<string>>.Failure(ExplorerError.Cancelled);
                 if (++count > MaximumEntries) return ExplorerResult<IReadOnlyList<string>>.Failure(ExplorerError.WorkspaceLimitExceeded);
@@ -128,7 +151,7 @@ public sealed partial class WorkspaceScanner : IWorkspaceExplorer
     [GeneratedRegex("^Project\\s*\\(\\s*\"\\{([0-9A-Fa-f-]{36})\\}\"\\s*\\)\\s*=\\s*\"[^\"]*\"\\s*,\\s*\"([^\"]+)\"\\s*,\\s*\"\\{[0-9A-Fa-f-]{36}\\}\"\\s*$", RegexOptions.CultureInvariant)]
     private static partial Regex ProjectLine();
 
-    private static ExplorerResult<WorkspaceNode> ProjectTree(InspectSolutionQuery query, List<string> references, CancellationToken token)
+    private ExplorerResult<WorkspaceNode> ProjectTree(InspectSolutionQuery query, List<string> references, CancellationToken token)
     {
         List<string> projects = [];
         HashSet<string> unique = new(PathComparer);
@@ -162,22 +185,22 @@ public sealed partial class WorkspaceScanner : IWorkspaceExplorer
         return Path.GetFullPath(Path.Combine(root, converted));
     }
 
-    private static ExplorerResult<WorkspaceNode> ReadProject(string path, WorkspaceTraversal traversal)
+    private ExplorerResult<WorkspaceNode> ReadProject(string path, WorkspaceTraversal traversal)
     {
         ExplorerError safety = WorkspacePaths.Check(traversal.Root, path, false);
-        if (safety != ExplorerError.None) return Issue(path, safety is ExplorerError.FileUnavailable or ExplorerError.DirectoryUnavailable ? ExplorerError.InvalidProject : safety);
-        ExplorerResult<ProjectMetadata> metadata = ProjectMetadataReader.Read(traversal.Root, path, traversal.Token);
+        if (safety != ExplorerError.None) return RecoverProject(path, safety is ExplorerError.FileUnavailable or ExplorerError.DirectoryUnavailable ? ExplorerError.InvalidProject : safety, ProjectPathStage);
+        ExplorerResult<ProjectMetadata> metadata = ProjectMetadataReader.Read(path, traversal, logger);
         if (!metadata.IsSuccess)
         {
             if (metadata.Error == ExplorerError.Cancelled) return ExplorerResult<WorkspaceNode>.Failure(metadata.Error);
-            return Issue(path, metadata.Error);
+            return RecoverProject(path, metadata.Error, ProjectMetadataStage);
         }
         string directory = Path.GetDirectoryName(path)!;
         ExplorerResult<IReadOnlyList<WorkspaceNode>> children = Enumerate(directory, 0, traversal);
         if (!children.IsSuccess)
         {
             if (children.Error is ExplorerError.Cancelled or ExplorerError.WorkspaceLimitExceeded) return ExplorerResult<WorkspaceNode>.Failure(children.Error);
-            return Issue(path, children.Error);
+            return RecoverProject(path, children.Error, ProjectDirectoryStage);
         }
         ProjectMetadata project = metadata.Value!;
         return ExplorerResult<WorkspaceNode>.Success(new WorkspaceNode(WorkspaceNodeKind.Project, path, children.Value!)
@@ -187,13 +210,13 @@ public sealed partial class WorkspaceScanner : IWorkspaceExplorer
         });
     }
 
-    private static ExplorerResult<IReadOnlyList<WorkspaceNode>> Enumerate(string directory, int depth, WorkspaceTraversal traversal)
+    private ExplorerResult<IReadOnlyList<WorkspaceNode>> Enumerate(string directory, int depth, WorkspaceTraversal traversal)
     {
         if (depth > MaximumDepth) return ExplorerResult<IReadOnlyList<WorkspaceNode>>.Failure(ExplorerError.WorkspaceLimitExceeded);
         List<WorkspaceNode> nodes = [];
         try
         {
-            foreach (string path in Directory.EnumerateFileSystemEntries(directory))
+            foreach (string path in enumerateEntries(directory))
             {
                 if (traversal.Token.IsCancellationRequested) return ExplorerResult<IReadOnlyList<WorkspaceNode>>.Failure(ExplorerError.Cancelled);
                 if (++traversal.Entries > MaximumEntries) return ExplorerResult<IReadOnlyList<WorkspaceNode>>.Failure(ExplorerError.WorkspaceLimitExceeded);
@@ -210,24 +233,39 @@ public sealed partial class WorkspaceScanner : IWorkspaceExplorer
         return ExplorerResult<IReadOnlyList<WorkspaceNode>>.Success(nodes);
     }
 
-    private static (ExplorerError Error, WorkspaceNode? Node) ReadEntry(string path, int depth, WorkspaceTraversal traversal)
+    private (ExplorerError Error, WorkspaceNode? Node) ReadEntry(string path, int depth, WorkspaceTraversal traversal)
     {
         FileAttributes attributes = File.GetAttributes(path);
         bool directory = (attributes & FileAttributes.Directory) != 0;
         if ((attributes & FileAttributes.ReparsePoint) != 0)
-            return (ExplorerError.None, directory ? new WorkspaceNode(WorkspaceNodeKind.Issue, path, []) { Issue = ExplorerError.UnsafePath } : null);
+            return directory ? RecoverDirectory(path, ExplorerError.UnsafePath, DirectoryLinkStage) : (ExplorerError.None, null);
         if (!directory) return (ExplorerError.None, new WorkspaceNode(WorkspaceNodeKind.File, path, []));
         if (ExcludedDirectories.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase) || traversal.ProjectRoots.Contains(path))
             return (ExplorerError.None, null);
         ExplorerResult<IReadOnlyList<WorkspaceNode>> children = Enumerate(path, depth + 1, traversal);
         if (children.Error == ExplorerError.DirectoryUnavailable)
-            return (ExplorerError.None, new WorkspaceNode(WorkspaceNodeKind.Issue, path, []) { Issue = children.Error });
+            return RecoverDirectory(path, children.Error, NestedDirectoryStage);
         if (!children.IsSuccess) return (children.Error, null);
         return (ExplorerError.None, new WorkspaceNode(WorkspaceNodeKind.Directory, path, children.Value!));
     }
 
-    private static ExplorerResult<WorkspaceNode> Issue(string path, ExplorerError error) =>
-        ExplorerResult<WorkspaceNode>.Success(new WorkspaceNode(WorkspaceNodeKind.Issue, path, []) { Issue = error });
+    private ExplorerResult<WorkspaceNode> RecoverProject(string path, ExplorerError error, string stage)
+    {
+        LogRecoveredFailure(logger, stage, error);
+        return ExplorerResult<WorkspaceNode>.Success(new WorkspaceNode(WorkspaceNodeKind.Issue, path, []) { Issue = error });
+    }
+
+    private (ExplorerError Error, WorkspaceNode? Node) RecoverDirectory(string path, ExplorerError error, string stage)
+    {
+        LogRecoveredFailure(logger, stage, error);
+        return (ExplorerError.None, new WorkspaceNode(WorkspaceNodeKind.Issue, path, []) { Issue = error });
+    }
+
+    internal static void LogRecoveredFailure(ILogger<WorkspaceScanner> logger, string stage, ExplorerError error)
+    {
+        try { RecoveredFailure(logger, InspectOperation, error.ToString(), stage, null); }
+        catch (AggregateException) { }
+    }
     private static bool IsSolution(string path) => string.Equals(Path.GetExtension(path), SolutionExtension, StringComparison.OrdinalIgnoreCase)
         || string.Equals(Path.GetExtension(path), XmlSolutionExtension, StringComparison.OrdinalIgnoreCase);
     private static int ComparePaths(string left, string right)

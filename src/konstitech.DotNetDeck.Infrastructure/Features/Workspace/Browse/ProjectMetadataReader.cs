@@ -1,5 +1,6 @@
 using System.Xml.Linq;
 using konstitech.DotNetDeck.Application.Features.Workspace;
+using Microsoft.Extensions.Logging;
 
 namespace konstitech.DotNetDeck.Infrastructure.Features.Workspace.Browse;
 
@@ -13,17 +14,18 @@ internal static class ProjectMetadataReader
     private const string FrameworkProperty = "TargetFramework";
     private const string FrameworksProperty = "TargetFrameworks";
     private static readonly string[] SupportedSdks = ["Microsoft.NET.Sdk", "Microsoft.NET.Sdk.Web", "Microsoft.NET.Sdk.Worker", "Microsoft.NET.Sdk.Razor", "Microsoft.NET.Sdk.WindowsDesktop"];
+    private const string BuildPropsStage = "build_props";
 
-    internal static ExplorerResult<ProjectMetadata> Read(string workspaceRoot, string projectFile, CancellationToken cancellationToken)
+    internal static ExplorerResult<ProjectMetadata> Read(string projectFile, WorkspaceTraversal traversal, ILogger<WorkspaceScanner> logger)
     {
-        if (cancellationToken.IsCancellationRequested) return ExplorerResult<ProjectMetadata>.Failure(ExplorerError.Cancelled);
+        if (traversal.Token.IsCancellationRequested) return ExplorerResult<ProjectMetadata>.Failure(ExplorerError.Cancelled);
         ExplorerResult<XDocument> project = ReadDocument(projectFile, ExplorerError.InvalidProject, ExplorerError.WorkspaceLimitExceeded);
         if (!project.IsSuccess) return ExplorerResult<ProjectMetadata>.Failure(project.Error);
         XElement? root = project.Value!.Root;
         if (!ValidRoot(root)) return ExplorerResult<ProjectMetadata>.Failure(ExplorerError.InvalidProject);
         MetadataState state = new();
         string? directory = Path.GetDirectoryName(projectFile);
-        ReadNearestBuildFiles(workspaceRoot, directory!, state);
+        ReadNearestBuildFiles((traversal.Root, directory!), state, logger);
         ApplyDocument(root!, state, true);
         bool sdk = SupportedSdk(root!);
         if (!sdk) state.Namespace = MetadataSlot.Unknown;
@@ -48,23 +50,34 @@ internal static class ProjectMetadataReader
         }
     }
 
-    private static void ReadNearestBuildFiles(string root, string directory, MetadataState state)
+    private static void ReadNearestBuildFiles((string Root, string Directory) location, MetadataState state, ILogger<WorkspaceScanner> logger)
     {
-        for (string? current = directory; current is not null; current = Path.GetDirectoryName(current))
+        for (string? current = location.Directory; current is not null; current = Path.GetDirectoryName(current))
         {
             if (HasUnsafeOrExisting(Path.Combine(current, TargetsName))) state.Unsupported = true;
             string props = Path.Combine(current, PropsName);
             if (HasUnsafeOrExisting(props))
             {
-                if (WorkspacePaths.Check(root, props, false) != ExplorerError.None) { state.Unsupported = true; return; }
-                ExplorerResult<XDocument> result = ReadDocument(props, ExplorerError.MetadataUnsupported, ExplorerError.MetadataUnsupported);
-                if (!result.IsSuccess || !ValidRoot(result.Value!.Root)) { state.Unsupported = true; return; }
-                ApplyDocument(result.Value.Root!, state, false);
+                ReadBuildProps((location.Root, props), state, logger);
                 return;
             }
-            if (string.Equals(current, root, StringComparison.Ordinal)) return;
+            if (string.Equals(current, location.Root, StringComparison.Ordinal)) return;
         }
         state.Unsupported = true;
+    }
+
+    private static void ReadBuildProps((string Root, string Props) location, MetadataState state, ILogger<WorkspaceScanner> logger)
+    {
+        if (WorkspacePaths.Check(location.Root, location.Props, false) != ExplorerError.None) { state.Unsupported = true; return; }
+        ExplorerResult<XDocument> result = ReadDocument(location.Props, ExplorerError.MetadataUnsupported, ExplorerError.MetadataUnsupported);
+        if (!result.IsSuccess)
+        {
+            WorkspaceScanner.LogRecoveredFailure(logger, BuildPropsStage, result.Error);
+            state.Unsupported = true;
+            return;
+        }
+        if (!ValidRoot(result.Value!.Root)) { state.Unsupported = true; return; }
+        ApplyDocument(result.Value.Root!, state, false);
     }
 
     private static bool HasUnsafeOrExisting(string path)

@@ -3,6 +3,7 @@
     <RootNamespace>konstitech.DotNetDeck.Infrastructure</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <ProjectReference Include="../konstitech.DotNetDeck.Application/konstitech.DotNetDeck.Application.csproj" />
     <InternalsVisibleTo Include="konstitech.DotNetDeck.Foundation.Tests" />
   </ItemGroup>

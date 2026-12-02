@@ -5,6 +5,7 @@ using konstitech.DotNetDeck.Application.Features.Workspace.InspectSolution;
 using konstitech.DotNetDeck.Application.Features.Workspace.ListSolutions;
 using konstitech.DotNetDeck.Application.Features.Workspace.OpenFile;
 using Mediator;
+using Microsoft.Extensions.Logging;
 
 namespace konstitech.DotNetDeck.Application.Features.Workspace;
 
@@ -30,6 +31,20 @@ internal sealed class WorkspaceTelemetryBehavior :
     private static readonly ActivitySource Activities = new(InstrumentationName);
     private static readonly Meter Meter = new(InstrumentationName);
     private static readonly Counter<long> Operations = Meter.CreateCounter<long>(OperationsName);
+    private static readonly EventId WorkspaceResultFailed = new(1000, "WorkspaceResultFailed");
+    private static readonly EventId WorkspaceOperationException = new(1001, "WorkspaceOperationException");
+    private static readonly Action<ILogger, string, string, Exception?> ResultWarning =
+        LoggerMessage.Define<string, string>(LogLevel.Warning, WorkspaceResultFailed, "Workspace {Operation} returned {ErrorCode}.");
+    private static readonly Action<ILogger, string, string, Exception?> ResultCancellation =
+        LoggerMessage.Define<string, string>(LogLevel.Information, WorkspaceResultFailed, "Workspace {Operation} returned {ErrorCode}.");
+    private static readonly Action<ILogger, string, string, string, Exception?> OperationException =
+        LoggerMessage.Define<string, string, string>(LogLevel.Error, WorkspaceOperationException, "Workspace {Operation} threw ({Outcome}, {FailureKind}).");
+    private readonly ILogger<WorkspaceTelemetryBehavior> logger;
+
+    public WorkspaceTelemetryBehavior(ILogger<WorkspaceTelemetryBehavior> logger)
+    {
+        this.logger = logger;
+    }
 
     public ValueTask<ExplorerResult<IReadOnlyList<string>>> Handle(ListSolutionsQuery message, MessageHandlerDelegate<ListSolutionsQuery, ExplorerResult<IReadOnlyList<string>>> next, CancellationToken cancellationToken) =>
         Observe((DiscoverOperation, message), next, cancellationToken);
@@ -43,7 +58,7 @@ internal sealed class WorkspaceTelemetryBehavior :
     public ValueTask<ExplorerResult<bool>> Handle(OpenFileCommand message, MessageHandlerDelegate<OpenFileCommand, ExplorerResult<bool>> next, CancellationToken cancellationToken) =>
         Observe((OpenOperation, message), next, cancellationToken);
 
-    private static async ValueTask<ExplorerResult<TValue>> Observe<TMessage, TValue>(
+    private async ValueTask<ExplorerResult<TValue>> Observe<TMessage, TValue>(
         (string Operation, TMessage Message) request,
         MessageHandlerDelegate<TMessage, ExplorerResult<TValue>> next, CancellationToken cancellationToken)
         where TMessage : notnull, IMessage
@@ -55,14 +70,15 @@ internal sealed class WorkspaceTelemetryBehavior :
             Record(activity, request.Operation, result.Error);
             return result;
         }
-        catch
+        catch (Exception exception)
         {
             RecordOutcome(activity, request.Operation, UnexpectedOutcome);
+            LogOperationException(request.Operation, exception is OperationCanceledException);
             throw;
         }
     }
 
-    private static void Record(Activity? activity, string operation, ExplorerError error)
+    private void Record(Activity? activity, string operation, ExplorerError error)
     {
         string outcome = error switch
         {
@@ -72,6 +88,31 @@ internal sealed class WorkspaceTelemetryBehavior :
         };
         RecordOutcome(activity, operation, outcome);
         if (error == ExplorerError.None) activity?.SetStatus(ActivityStatusCode.Ok);
+        if (error == ExplorerError.None) return;
+        LogResultFailure(error == ExplorerError.Cancelled ? ResultCancellation : ResultWarning,
+            operation, error == ExplorerError.Cancelled ? nameof(ExplorerError.Cancelled) : outcome);
+    }
+
+    private void LogResultFailure(Action<ILogger, string, string, Exception?> write, string operation, string errorCode)
+    {
+        try { write(logger, operation, errorCode, null); }
+        catch (AggregateException) { }
+    }
+
+    private void LogOperationException(string operation, bool thrownCancellation)
+    {
+        const string Cancellation = "thrown_cancellation";
+        const string Unexpected = "unexpected_exception";
+        try { OperationException(logger, operation, UnexpectedOutcome, thrownCancellation ? Cancellation : Unexpected, null); }
+        catch (AggregateException) { }
+
+        if (thrownCancellation)
+        {
+            return;
+        }
+
+        try { logger.LogEpicItemProcessingFailure(); }
+        catch (AggregateException) { }
     }
 
     private static void RecordOutcome(Activity? activity, string operation, string outcome)

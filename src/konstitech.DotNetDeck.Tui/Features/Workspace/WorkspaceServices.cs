@@ -8,6 +8,9 @@ using konstitech.DotNetDeck.Infrastructure.Features.Workspace.CreateCSharpType;
 using konstitech.DotNetDeck.Infrastructure.Features.Workspace.OpenFile;
 using Mediator;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace konstitech.DotNetDeck.Tui.Features.Workspace;
 
@@ -31,6 +34,9 @@ internal static class WorkspaceServices
         services.AddSingleton<IPipelineBehavior<CreateCSharpTypeCommand, ExplorerResult<string>>, WorkspaceTelemetryBehavior>();
         services.AddSingleton<IPipelineBehavior<OpenFileCommand, ExplorerResult<bool>>, WorkspaceTelemetryBehavior>();
         configure?.Invoke(services);
+        services.TryAddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddSingleton(static provider => provider.GetRequiredService<ILoggerFactory>().CreateLogger<WorkspaceTelemetryBehavior>());
+        services.AddSingleton(static provider => provider.GetRequiredService<ILoggerFactory>().CreateLogger<WorkspaceScanner>());
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
     }
 }

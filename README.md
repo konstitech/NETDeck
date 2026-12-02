@@ -27,6 +27,14 @@ The explorer reads solution and project metadata without building projects. Cond
 
 The internal session returns a value-based outcome mapped to process exit code 0 on normal exit, 2 for any arguments or redirected input/output, and 1 on a runtime failure. Diagnostics are written to standard error after cleanup is attempted; no application output is written during the terminal run loop. If native cleanup itself fails, restoration cannot be guaranteed; abrupt termination cannot be compensated. A failure writing the diagnostic may propagate. No state or log directory is created.
 
+## Logging
+
+.NETDeck uses structured Microsoft.Extensions.Logging events through the OpenTelemetry SDK. By default there is no configured destination, network export, console output, or log file; events are not collected unless a destination is explicitly configured.
+
+To opt in to OTLP/HTTP logs, set `DOTNETDECK_OTLP_LOGS_ENDPOINT=http://127.0.0.1:4318/v1/logs` or use an HTTPS endpoint for a remote collector you trust. The endpoint must be an absolute URI ending in exactly `/v1/logs`, without user information, query, or fragment. Plain HTTP is permitted only for literal loopback addresses `127.0.0.1` and `[::1]`. There is no built-in authentication or custom header configuration.
+
+Events contain bounded operation, error, status, and failure-kind fields, not workspace paths, project contents, command arguments, or exception messages. Export is best effort: logs may be lost when the queue is full, the network fails, or the process exits abruptly. Existing command-line, result, and exit-code behavior is unchanged.
+
 ## NativeAOT
 
 Publish on the matching host:

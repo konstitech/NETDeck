@@ -1,5 +1,10 @@
 using System.Diagnostics;
 using System.Text;
+using System.Net;
+using konstitech.DotNetDeck.Application.Features.Workspace.ListSolutions;
+using Microsoft.Extensions.Logging;
+using OpenTelemetry;
+using OpenTelemetry.Logs;
 using konstitech.DotNetDeck.Tui;
 using konstitech.DotNetDeck.Application.Features.Workspace;
 using konstitech.DotNetDeck.Application.Features.Workspace.InspectSolution;
@@ -25,6 +30,8 @@ public class TuiApplicationTests
     [Test]
     public async Task InteractiveSessionRunsAndDisposes()
     {
+        var capture = new LogRecordCapture();
+        using var logging = Capture(capture);
         var app = CreateApp();
         var calls = new List<string>();
         bool windowDisposing = false;
@@ -45,7 +52,7 @@ public class TuiApplicationTests
         app.When(x => x.Dispose()).Do(_ => calls.Add(windowDisposing ? "dispose-after-window" : "dispose-before-window"));
         int factories = 0;
         using var error = new StringWriter();
-        var result = TuiApplication.Run([], new(false, false, error), () => { factories++; return app; });
+        var result = TuiApplication.Run([], new(false, false, error) { LoggerFactory = logging.LoggerFactory }, () => { factories++; return app; });
         await AssertOutcomeAsync(result, TerminalSessionStatus.Completed, (0, null));
         await Assert.That(factories).IsEqualTo(1);
         await Assert.That(calls.SequenceEqual(new[] { "init", "run", "dispose-after-window" })).IsTrue();
@@ -54,6 +61,7 @@ public class TuiApplicationTests
         await Assert.That(hasQuit).IsTrue();
         await Assert.That(windowDisposing).IsTrue();
         await Assert.That(error.ToString()).IsEmpty();
+        await Assert.That(capture.Snapshot().All(record => record.EventId.Id != 1200)).IsTrue();
         app.Received(1).Init(null);
         app.Received(1).Run(Arg.Any<IRunnable>(), null);
         app.Received(1).Dispose();
@@ -84,12 +92,15 @@ public class TuiApplicationTests
     public async Task ArgumentsAreRejectedBeforeCreatingApplication(string first, string? second)
     {
         string[] args = second is null ? [first] : [first, second];
+        var capture = new LogRecordCapture();
+        using var logging = Capture(capture);
         using var listener = Listen(out var activities, null);
         using var error = new StringWriter();
-        var result = TuiApplication.Run(args, new(false, false, error), () => throw new InvalidOperationException());
+        var result = TuiApplication.Run(args, new(false, false, error) { LoggerFactory = logging.LoggerFactory }, () => throw new InvalidOperationException());
         await AssertOutcomeAsync(result, TerminalSessionStatus.UnsupportedArguments, (2, Arguments));
         await Assert.That(error.ToString()).IsEqualTo(Arguments + error.NewLine);
         await Assert.That(activities).IsEmpty();
+        await AssertTerminalRecord(capture, "UnsupportedArguments", LogLevel.Warning);
     }
 
     [Test]
@@ -98,12 +109,15 @@ public class TuiApplicationTests
     [TUnit.Core.Arguments(true, true)]
     public async Task RedirectedTerminalIsRejectedBeforeCreatingApplication(bool input, bool output)
     {
+        var capture = new LogRecordCapture();
+        using var logging = Capture(capture);
         using var listener = Listen(out var activities, null);
         using var error = new StringWriter();
-        var result = TuiApplication.Run([], new(input, output, error), () => throw new InvalidOperationException());
+        var result = TuiApplication.Run([], new(input, output, error) { LoggerFactory = logging.LoggerFactory }, () => throw new InvalidOperationException());
         await AssertOutcomeAsync(result, TerminalSessionStatus.NonInteractiveTerminal, (2, Redirected));
         await Assert.That(error.ToString()).IsEqualTo(Redirected + error.NewLine);
         await Assert.That(activities).IsEmpty();
+        await AssertTerminalRecord(capture, "NonInteractiveTerminal", LogLevel.Warning);
     }
 
     [Test]
@@ -112,12 +126,15 @@ public class TuiApplicationTests
     [TUnit.Core.Arguments(true, true)]
     public async Task ArgumentsTakePrecedenceOverRedirection(bool input, bool output)
     {
+        var capture = new LogRecordCapture();
+        using var logging = Capture(capture);
         using var listener = Listen(out var activities, null);
         using var error = new StringWriter();
-        var result = TuiApplication.Run(["secret"], new(input, output, error), () => throw new InvalidOperationException());
+        var result = TuiApplication.Run(["secret"], new(input, output, error) { LoggerFactory = logging.LoggerFactory }, () => throw new InvalidOperationException());
         await AssertOutcomeAsync(result, TerminalSessionStatus.UnsupportedArguments, (2, Arguments));
         await Assert.That(error.ToString()).IsEqualTo(Arguments + error.NewLine);
         await Assert.That(activities).IsEmpty();
+        await AssertTerminalRecord(capture, "UnsupportedArguments", LogLevel.Warning);
     }
 
     [Test]
@@ -139,16 +156,19 @@ public class TuiApplicationTests
     [Test]
     public async Task RunFailureDisposesWindowAndApplicationBeforeDiagnostic()
     {
+        var capture = new LogRecordCapture();
+        using var logging = Capture(capture);
         var app = CreateApp();
         bool windowDisposing = false, disposed = false, windowDisposedAtAppDispose = false;
         app.Run(Arg.Any<IRunnable>(), null).Returns(info => { var window = (Window)info[0]; window.Disposing += (_, _) => windowDisposing = true; throw new InvalidOperationException("secret"); });
         app.When(x => x.Dispose()).Do(_ => { disposed = true; windowDisposedAtAppDispose = windowDisposing; });
         using var error = new RecordingWriter(() => disposed);
-        var result = TuiApplication.Run([], new(false, false, error), () => app);
+        var result = TuiApplication.Run([], new(false, false, error) { LoggerFactory = logging.LoggerFactory }, () => app);
         await AssertFailureAsync(result, error);
         await Assert.That(windowDisposing).IsTrue();
         await Assert.That(windowDisposedAtAppDispose).IsTrue();
         await Assert.That(error.CleanupObserved).IsTrue();
+        await AssertTerminalRecord(capture, "Failed", LogLevel.Error);
         app.Received(1).Run(Arg.Any<IRunnable>(), null);
         app.Received(1).Dispose();
     }
@@ -225,14 +245,17 @@ public class TuiApplicationTests
     [TUnit.Core.Arguments(2)]
     public async Task DiagnosticWriterFailurePropagatesWithoutRetry(int path)
     {
+        var capture = new LogRecordCapture();
+        using var logging = Capture(capture);
         var app = CreateApp();
         bool disposed = false;
         app.When(x => x.Dispose()).Do(_ => disposed = true);
         app.Init(null).Returns(_ => throw new InvalidOperationException("secret"));
         using var error = new ThrowingWriter();
-        await Assert.That(() => TuiApplication.Run(path == 0 ? ["arg"] : [], new(path == 1, false, error), () => app)).ThrowsExactly<IOException>();
+        await Assert.That(() => TuiApplication.Run(path == 0 ? ["arg"] : [], new(path == 1, false, error) { LoggerFactory = logging.LoggerFactory }, () => app)).ThrowsExactly<IOException>();
         await Assert.That(error.Attempts).IsEqualTo(1);
         await Assert.That(disposed).IsEqualTo(path == 2);
+        await AssertTerminalRecord(capture, path == 0 ? "UnsupportedArguments" : path == 1 ? "NonInteractiveTerminal" : "Failed", path == 2 ? LogLevel.Error : LogLevel.Warning);
     }
 
     [Test]
@@ -242,6 +265,8 @@ public class TuiApplicationTests
     public async Task ProviderOutlivesPendingRequestOnShutdown(int failureMode)
     {
         using var fixture = new TabOneFixture();
+        var capture = new LogRecordCapture();
+        using var logging = Capture(capture);
         fixture.Project(TabOneFixture.StandardProjectPath, TabOneFixture.StandardProjectProperties);
         string file = fixture.Save("App/Existing.cs", "class Existing {}");
         string solution = fixture.Solution("App/App.csproj");
@@ -282,6 +307,7 @@ public class TuiApplicationTests
             () => WorkspaceServices.Create(collection =>
             {
                 collection.AddSingleton(scanner);
+                collection.AddSingleton(logging.LoggerFactory);
                 collection.AddSingleton<IEditor>(_ => editor);
             })), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
@@ -308,6 +334,13 @@ public class TuiApplicationTests
                 }
             }
             await Assert.That(editor.IsDisposed).IsTrue();
+            var openFailure = capture.Snapshot().Single();
+            await Assert.That(openFailure.EventId.Id).IsEqualTo(1000);
+            await Assert.That(openFailure.Attributes["Operation"]).IsEqualTo("open");
+            await Assert.That(openFailure.Attributes["ErrorCode"]).IsEqualTo("Cancelled");
+            using var rejection = new StringWriter();
+            await Assert.That(TuiApplication.Run(["invalid"], new(false, false, rejection) { LoggerFactory = logging.LoggerFactory }, () => throw new InvalidOperationException()).ExitCode).IsEqualTo(2);
+            await Assert.That(capture.Snapshot().Length).IsEqualTo(2);
             app.Received(1).Dispose();
             if (failureMode == 2) app.Received(1).RemoveTimeout(timeout);
         }
@@ -317,6 +350,180 @@ public class TuiApplicationTests
             try { await session.WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (InvalidOperationException) when (failureMode != 0) { }
         }
+    }
+    #pragma warning disable TUnit0055
+    [Test]
+    [TUnit.Core.Arguments(false)]
+    [TUnit.Core.Arguments(true)]
+    public async Task ActiveUiSurvivesUnavailableExporter(bool throws)
+    {
+        using var fixture = new TabOneFixture();
+        var handler = new OtlpTestHandler(throws ? null : HttpStatusCode.ServiceUnavailable);
+        var capture = new LogRecordCapture();
+        string previousDirectory = Directory.GetCurrentDirectory();
+        TextWriter previousOutput = Console.Out, previousError = Console.Error;
+        using var output = new StringWriter();
+        using var consoleError = new StringWriter();
+        try
+        {
+            Directory.SetCurrentDirectory(fixture.Root);
+            Console.SetOut(output);
+            Console.SetError(consoleError);
+            using (var logging = TuiLogging.Create("https://collector.example/v1/logs",
+                       options => options.AddProcessor(new SimpleLogRecordExportProcessor(capture)),
+                       () => new HttpClient(handler)))
+            {
+                var app = CreateApp();
+                Func<bool>? timer = null;
+                bool windowDisposed = false;
+                var order = new List<string>();
+                const string empty = "No .slnx or .sln files found. Start .NETDeck in the solution directory or add a solution and reload.";
+                app.AddTimeout(Arg.Any<TimeSpan>(), Arg.Any<Func<bool>>())
+                    .Returns(call => { timer = call.Arg<Func<bool>>(); return new object(); });
+                app.Run(Arg.Any<IRunnable>(), null).Returns(call =>
+                {
+                    var window = (Window)call[0];
+                    window.Disposing += (_, _) => { windowDisposed = true; order.Add("window"); };
+                    var tree = FindTree(window);
+                    var status = FindStatus(window);
+                    bool ready = SpinWait.SpinUntil(() =>
+                    {
+                        timer?.Invoke();
+                        return status.Text.ToString() == empty;
+                    }, TimeSpan.FromSeconds(5));
+                    if (!ready) throw new TimeoutException("Empty workspace UI did not finish loading.");
+                    if (tree.Objects?.Any() == true || handler.DisposeCount != 0) throw new InvalidOperationException("UI or transport changed during discovery.");
+                    handler.Attempted.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+                    if (status.Text.ToString() != empty || tree.Objects?.Any() == true) throw new InvalidOperationException("Sink failure changed UI state.");
+                    if (output.ToString().Length != 0 || consoleError.ToString().Length != 0) throw new InvalidOperationException("UI wrote log output to console.");
+                    return null;
+                });
+                app.When(a => a.Dispose()).Do(_ => order.Add(windowDisposed ? "app-after-window" : "app-before-window"));
+                using var diagnostic = new StringWriter();
+                var result = TuiApplication.Run([], new(false, false, diagnostic) { LoggerFactory = logging.LoggerFactory }, () => app);
+                await AssertOutcomeAsync(result, TerminalSessionStatus.Completed, (0, null));
+                await Assert.That(diagnostic.ToString()).IsEmpty();
+                await Assert.That(order.SequenceEqual(new[] { "window", "app-after-window" })).IsTrue();
+                await Assert.That(handler.DisposeCount).IsEqualTo(0);
+                using var workspace = WorkspaceServices.Create(services => services.AddSingleton(logging.LoggerFactory));
+                var direct = await workspace.GetRequiredService<konstitech.DotNetDeck.Tui.Generated.Mediator>()
+                    .Send(new ListSolutionsQuery(fixture.Root), CancellationToken.None);
+                await Assert.That(direct.Error).IsEqualTo(ExplorerError.NoSolutions);
+                await Assert.That(direct.Value).IsNull();
+                var records = capture.Snapshot();
+                await Assert.That(records.Length).IsEqualTo(2);
+                await Assert.That(records.All(record => record.EventId.Id == 1000 && Equals(record.Attributes["Operation"], "discover")
+                    && Equals(record.Attributes["ErrorCode"], "NoSolutions"))).IsTrue();
+                await Assert.That(output.ToString()).IsEmpty();
+                await Assert.That(consoleError.ToString()).IsEmpty();
+                app.Received(1).Dispose();
+            }
+            await Assert.That(handler.DisposeCount).IsEqualTo(1);
+            await Assert.That(output.ToString()).IsEmpty();
+            await Assert.That(consoleError.ToString()).IsEmpty();
+        }
+        finally
+        {
+            Console.SetOut(previousOutput);
+            Console.SetError(previousError);
+            Directory.SetCurrentDirectory(previousDirectory);
+        }
+    }
+
+    [Test]
+    public async Task ActiveUiKeepsLogsOffConsole()
+    {
+        using var fixture = new TabOneFixture();
+        fixture.Project(TabOneFixture.StandardProjectPath, TabOneFixture.StandardProjectProperties);
+        string file = fixture.Save("App/Existing.cs", "class Existing {}");
+        fixture.Solution("App/App.csproj");
+        var capture = new LogRecordCapture();
+        using var logging = Capture(capture);
+        var editor = new CapturingEditor { Error = ExplorerError.EditorNonZeroExit };
+        var app = CreateApp();
+        Func<bool>? timer = null;
+        app.AddTimeout(Arg.Any<TimeSpan>(), Arg.Any<Func<bool>>())
+            .Returns(call => { timer = call.Arg<Func<bool>>(); return new object(); });
+        string previousDirectory = Directory.GetCurrentDirectory();
+        TextWriter previousOutput = Console.Out, previousError = Console.Error;
+        using var output = new StringWriter();
+        using var consoleError = new StringWriter();
+        try
+        {
+            Directory.SetCurrentDirectory(fixture.Root);
+            Console.SetOut(output);
+            Console.SetError(consoleError);
+            app.Run(Arg.Any<IRunnable>(), null).Returns(call =>
+            {
+                var window = (Window)call[0];
+                var tree = FindTree(window);
+                bool loaded = SpinWait.SpinUntil(() =>
+                {
+                    timer?.Invoke();
+                    return tree.Objects?.Count() == 1;
+                }, TimeSpan.FromSeconds(5));
+                if (!loaded) throw new TimeoutException("Solution tree did not load.");
+                var project = (TreeNode)((TreeNode)tree.Objects!.Single()).Children.Single();
+                tree.SelectedObject = (TreeNode)project.Children.Single(node => ((WorkspaceNode)((TreeNode)node).Tag!).FullPath == file);
+                if (!tree.NewKeyDownEvent(Key.Enter)) throw new InvalidOperationException("File activation failed.");
+                bool recorded = SpinWait.SpinUntil(() =>
+                {
+                    timer?.Invoke();
+                    return capture.Snapshot().Any(record => record.EventId.Id == 1000 && Equals(record.Attributes["ErrorCode"], "EditorNonZeroExit"));
+                }, TimeSpan.FromSeconds(5));
+                if (!recorded || output.ToString().Length != 0 || consoleError.ToString().Length != 0)
+                    throw new InvalidOperationException("Failed open was not logged privately during UI operation.");
+                return null;
+            });
+            TuiApplication.RunSession(() => app, () => WorkspaceServices.Create(services =>
+            {
+                services.AddSingleton(logging.LoggerFactory);
+                services.AddSingleton<IEditor>(editor);
+            }));
+            await Assert.That(capture.Snapshot().Length).IsEqualTo(1);
+            await Assert.That(editor.Calls.Single().FilePath).IsEqualTo(file);
+            await Assert.That(output.ToString()).IsEmpty();
+            await Assert.That(consoleError.ToString()).IsEmpty();
+            await Assert.That(capture.Snapshot().All(record => record.EventId.Id != 1200)).IsTrue();
+            app.Received(1).Dispose();
+        }
+        finally
+        {
+            Console.SetOut(previousOutput);
+            Console.SetError(previousError);
+            Directory.SetCurrentDirectory(previousDirectory);
+        }
+    }
+    #pragma warning restore TUnit0055
+
+    private static Label FindStatus(View view)
+    {
+        if (view is Label label && view.Id == "explorer-status") return label;
+        foreach (var child in view.SubViews)
+        {
+            try { return FindStatus(child); }
+            catch (InvalidOperationException) { }
+        }
+        throw new InvalidOperationException("Explorer status not found.");
+    }
+
+
+    private static TuiLogging Capture(LogRecordCapture capture) =>
+        TuiLogging.Create(null, options => options.AddProcessor(new SimpleLogRecordExportProcessor(capture)), null);
+
+    private static async Task AssertTerminalRecord(LogRecordCapture capture, string status, LogLevel level)
+    {
+        var record = capture.Snapshot().Single(record => record.EventId.Id == 1200);
+        await Assert.That(record.CategoryName).IsEqualTo("konstitech.DotNetDeck.Tui.TuiApplication");
+        await Assert.That(record.EventId).IsEqualTo(new EventId(1200, "TerminalSessionFailed"));
+        await Assert.That(record.Level).IsEqualTo(level);
+        await Assert.That(record.Body).IsEqualTo("Terminal {Operation} returned {Status} ({FailureKind}).");
+        await Assert.That(record.Attributes["Operation"]).IsEqualTo("session");
+        await Assert.That(record.Attributes["Status"]).IsEqualTo(status);
+        await Assert.That(record.Attributes["FailureKind"]).IsEqualTo(status == "Failed" ? "unexpected_exception" : "startup_rejection");
+        await Assert.That(record.HasException).IsFalse();
+        await Assert.That(record.HasScopes).IsFalse();
+        await Assert.That(record.FormattedMessage).IsNull();
     }
 
     private static SolutionTree FindTree(View view)

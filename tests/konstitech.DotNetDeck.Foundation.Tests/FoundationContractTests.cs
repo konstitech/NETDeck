@@ -102,8 +102,9 @@ public class FoundationContractTests
             var packages = project.Descendants("PackageReference").Select(e => (string)e.Attribute("Include")!).Order().ToArray();
             var expected = i switch
             {
-                1 => new[] { "Mediator.Abstractions" },
-                3 => new[] { "Mediator.Abstractions", "Mediator.SourceGenerator", "Microsoft.Extensions.DependencyInjection", "Terminal.Gui" },
+                1 => new[] { "Mediator.Abstractions", "Microsoft.Extensions.Logging.Abstractions" },
+                2 => new[] { "Microsoft.Extensions.Logging.Abstractions" },
+                3 => new[] { "Mediator.Abstractions", "Mediator.SourceGenerator", "Microsoft.Extensions.DependencyInjection", "Microsoft.Extensions.Logging", "Microsoft.Extensions.Configuration", "OpenTelemetry", "OpenTelemetry.Exporter.OpenTelemetryProtocol", "Terminal.Gui" },
                 4 => new[] { "NSubstitute", "TUnit" },
                 _ => Array.Empty<string>()
             };
@@ -125,8 +126,11 @@ public class FoundationContractTests
         var packages = XDocument.Load(Path.Combine(Root, "Directory.Packages.props"));
         await Assert.That(Value(packages, "ManagePackageVersionsCentrally")).IsEqualTo("true");
         var pins = packages.Descendants("PackageVersion").Where(e => !string.Equals((string?)e.Attribute("Include"), "StyleCop.Analyzers", StringComparison.OrdinalIgnoreCase)).ToDictionary(e => (string)e.Attribute("Include")!, e => (string)e.Attribute("Version")!);
-        var expectedPins = new Dictionary<string, string> { ["Terminal.Gui"] = "2.5.0", ["TUnit"] = "1.85.0", ["NSubstitute"] = "5.3.0", ["Mediator.Abstractions"] = "3.0.2", ["Mediator.SourceGenerator"] = "3.0.2", ["Microsoft.Extensions.DependencyInjection"] = "10.0.11" };
+        var expectedPins = new Dictionary<string, string> { ["Terminal.Gui"] = "2.5.0", ["TUnit"] = "1.85.0", ["NSubstitute"] = "5.3.0", ["Mediator.Abstractions"] = "3.0.2", ["Mediator.SourceGenerator"] = "3.0.2", ["Microsoft.Extensions.DependencyInjection"] = "10.0.11", ["Microsoft.Extensions.Logging.Abstractions"] = "10.0.11", ["Microsoft.Extensions.Logging"] = "10.0.11", ["Microsoft.Extensions.Configuration"] = "10.0.11", ["OpenTelemetry"] = "1.21.0", ["OpenTelemetry.Exporter.OpenTelemetryProtocol"] = "1.21.0" };
         await Assert.That(pins.OrderBy(p => p.Key).SequenceEqual(expectedPins.OrderBy(p => p.Key))).IsTrue();
+        foreach (var name in new[] { "Microsoft.Extensions.Logging.Abstractions", "Microsoft.Extensions.Logging", "Microsoft.Extensions.Configuration" })
+            await Assert.That(pins[name]).IsEqualTo(pins["Microsoft.Extensions.DependencyInjection"]);
+        await Assert.That(pins["OpenTelemetry"]).IsEqualTo(pins["OpenTelemetry.Exporter.OpenTelemetryProtocol"]);
         using var global = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "global.json")));
         var sdk = global.RootElement.GetProperty("sdk");
         await Assert.That(sdk.GetProperty("version").GetString()).IsEqualTo("10.0.115");
