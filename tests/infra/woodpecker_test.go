@@ -49,8 +49,8 @@ func TestComposeSecurityContracts(t *testing.T) {
     compose := readProject(t, "infra/woodpecker/compose.yaml")
     containsAll(t, compose,
         "netdeck-woodpecker", "woodpecker-server", "woodpecker-agent", "internal: true", "127.0.0.1:8000:8000",
-        "woodpeckerci/woodpecker-server:v3.20.1@sha256:0f31560e29d67ec4a06d6eeee4bac38d2a2697a6a741b8a0db3998180f3a3517",
-        "woodpeckerci/woodpecker-agent:v3.20.1@sha256:a7d7299a13add0b3936fa0ac9ed23507fe283a7fc7d9596c4289d7e8206541eb",
+        "woodpeckerci/woodpecker-server:v3.21.0@sha256:54000bd06b022dcac0b8fd987072c43766ed10b7643cf25ad9ff70af51196f08",
+        "woodpeckerci/woodpecker-agent:v3.21.0@sha256:9cf65859a977c20b44f27d4a1d69a5d1fcb2dfae21d2f6a08711f2b3cfac4e72",
         "read_only: true", "no-new-privileges:true", "ALL", "server-data:/var/lib/woodpecker", "/var/run/docker.sock:/var/run/docker.sock",
         "WOODPECKER_OPEN: \"false\"", "WOODPECKER_GITHUB_SECRET_FILE", "WOODPECKER_AGENT_SECRET_FILE", "/run/secrets/github-secret", "/run/secrets/agent-secret", "service_healthy", "6442450944", "200000")
     for _, bad := range []string{"privileged: true", "network_mode: host", "WOODPECKER_GITHUB_SECRET:", "WOODPECKER_AGENT_SECRET:"} {
