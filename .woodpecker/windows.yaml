@@ -1,0 +1,19 @@
+when:
+  event: [push, pull_request]
+
+labels:
+  platform: windows/amd64
+  backend: local
+
+concurrency:
+  limit: 1
+
+steps:
+  - name: build-test-publish
+    image: pwsh
+    commands:
+      - '& ./infra/woodpecker/native-aot-windows.ps1 -Mode Build; exit $LASTEXITCODE'
+  - name: verify-executable
+    image: pwsh
+    commands:
+      - '& ./infra/woodpecker/native-aot-windows.ps1 -Mode Verify; exit $LASTEXITCODE'

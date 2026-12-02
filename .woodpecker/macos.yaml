@@ -1,0 +1,15 @@
+when:
+  event: [push, pull_request]
+
+labels:
+  platform: darwin/arm64
+  backend: local
+
+concurrency:
+  limit: 1
+
+steps:
+  - name: build-test-publish
+    image: sh
+    commands:
+      - /bin/bash infra/woodpecker/native-aot-macos.sh
