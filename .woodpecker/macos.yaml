@@ -12,4 +12,4 @@ steps:
   - name: build-test-publish
     image: sh
     commands:
-      - /bin/bash infra/woodpecker/native-aot-macos.sh
+      - /bin/bash devops/woodpecker/native-aot-macos.sh

@@ -41,12 +41,12 @@ func section(t *testing.T, text, start, end string) string {
 
 func TestWorkflowContracts(t *testing.T) {
     workflow := readProject(t, ".woodpecker/linux.yaml")
-    containsAll(t, workflow, "push", "pull_request", "linux/amd64", "backend: docker", "limit: 1", "woodpeckerci/plugin-git:2.12.1@sha256:b8d2401997be68ec25d62bd753fe5d30236e029fe007a5e823177e0e485ae205", "ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5", "10.0.115", "sha512sum --check --status", "dotnet restore", "dotnet build", "dotnet publish", "artifacts/linux-x64/dotnet-deck", "go test ./tests/infra/...")
+    containsAll(t, workflow, "push", "pull_request", "linux/amd64", "backend: docker", "limit: 1", "woodpeckerci/plugin-git:2.12.1@sha256:b8d2401997be68ec25d62bd753fe5d30236e029fe007a5e823177e0e485ae205", "ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5", "10.0.115", "sha512sum --check --status", "bash ./ci/woodpecker/linux-checks.sh")
     if strings.Contains(workflow, "python3") { t.Error("workflow still depends on Python") }
 }
 
 func TestComposeSecurityContracts(t *testing.T) {
-    compose := readProject(t, "infra/woodpecker/compose.yaml")
+    compose := readProject(t, "devops/woodpecker/compose.yaml")
     containsAll(t, compose,
         "netdeck-woodpecker", "woodpecker-server", "woodpecker-agent", "internal: true", "127.0.0.1:8000:8000",
         "woodpeckerci/woodpecker-server:v3.21.0@sha256:54000bd06b022dcac0b8fd987072c43766ed10b7643cf25ad9ff70af51196f08",
@@ -68,7 +68,7 @@ func TestRunbookSecurityContracts(t *testing.T) {
     containsAll(t, backup, "not a symlink", "chmod 0700 infra/woodpecker/backups", "umask 077", "--numeric-owner", "stop woodpecker-agent woodpecker-server")
     ignore := readProject(t, ".gitignore")
     containsAll(t, ignore, "/infra/woodpecker/.env", "/infra/woodpecker/secrets/", "/infra/woodpecker/backups/")
-    example := readProject(t, "infra/woodpecker/.env.example")
+    example := readProject(t, "devops/woodpecker/.env.example")
     containsAll(t, example, "WOODPECKER_HOST=", "WOODPECKER_ADMIN=", "WOODPECKER_GITHUB_CLIENT=", "WOODPECKER_AGENT_SECRET_GID=1000")
     containsAll(t, readProject(t, "README.md"), "docs/woodpecker-linux.md")
 }
@@ -103,7 +103,7 @@ func (f *fixture) run(t *testing.T, raw string, extraEnv ...string) (string, err
     if raw == "" { b, err := json.Marshal(f.config); if err != nil { t.Fatal(err) }; raw = string(b) }
     jsonPath := filepath.Join(f.dir, "config.json")
     if err := os.WriteFile(jsonPath, []byte(raw), 0600); err != nil { t.Fatal(err) }
-    cmd := exec.Command("go", "run", "./infra/woodpecker", "--env-file", f.envFile)
+    cmd := exec.Command("go", "run", "./devops/woodpecker", "--env-file", f.envFile)
     cmd.Dir = root(t)
     cmd.Env = append(os.Environ(), "PATH="+f.dir+string(os.PathListSeparator)+os.Getenv("PATH"), "FIXTURE_JSON="+jsonPath, "FIXTURE_ARGS="+filepath.Join(f.dir, "args"), "FIXTURE_ENV="+filepath.Join(f.dir, "env"), "WOODPECKER_HOST=DO_NOT_ECHO_SYNTHETIC_SECRET", "woodpecker_admin=DO_NOT_ECHO_SYNTHETIC_SECRET")
     cmd.Env = append(cmd.Env, extraEnv...)
@@ -138,7 +138,7 @@ func TestPreflightRenderingAndRedaction(t *testing.T) {
         f := newFixture(t); f.environment()["WOODPECKER_HOST"] = "http://invalid"
         out, err := f.run(t, ""); requireFailure(t, out, err, "invalid WOODPECKER_HOST")
         args, err := os.ReadFile(filepath.Join(f.dir, "args")); if err != nil { t.Fatal(err) }
-        expected := []string{"compose", "--project-directory", filepath.Join(root(t), "infra/woodpecker"), "--env-file", f.envFile, "-f", filepath.Join(root(t), "infra/woodpecker/compose.yaml"), "config", "--format", "json"}
+        expected := []string{"compose", "--project-directory", filepath.Join(root(t), "devops/woodpecker"), "--env-file", f.envFile, "-f", filepath.Join(root(t), "devops/woodpecker/compose.yaml"), "config", "--format", "json"}
         if strings.TrimSuffix(string(args), "\n") != strings.Join(expected, "\n") { t.Errorf("unexpected compose arguments: %q", args) }
         env, err := os.ReadFile(filepath.Join(f.dir, "env")); if err != nil { t.Fatal(err) }
         containsAll(t, string(env), "COMPOSE_DISABLE_ENV_FILE=1")
