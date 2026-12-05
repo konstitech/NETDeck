@@ -5,6 +5,9 @@ umask 077
 unset GZIP TAR_OPTIONS
 export GIT_ALLOW_PROTOCOL='' GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
 shopt -u nocasematch
+readonly EXECUTABLE_MEMBER_MODE=0755
+readonly REDISTRIBUTION_NOTICE_MODE=0644
+
 
 fail() {
   printf 'netdeck_artifact status=failed reason=%s\n' "$1" >&2
@@ -33,15 +36,76 @@ verify_elf() {
   verify_elf_bytes "$binary"
 }
 
+onigwrap_package_path() {
+  local assets=$1
+  local package_pattern='\Aonigwrap/[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.+-]+)?\z'
+  jq -er --arg pattern "$package_pattern" '[.libraries | to_entries[] | select(.key | startswith("Onigwrap/"))] |
+    if length == 1 and (.[0].value.path | type == "string" and test($pattern))
+    then .[0].value.path else error("invalid dependency") end' "$assets" 2>/dev/null || fail dependency_notice
+}
+
+find_onigwrap_notice() {
+  local assets=$1 package=$2 library=$3 roots root native notice
+  roots=$(jq -er '.packageFolders | keys[] | select(startswith("/") and (contains("\n") | not))' "$assets" 2>/dev/null) || fail dependency_notice
+  while IFS= read -r root; do
+    native=${root%/}/$package/runtimes/linux-x64/native/libonigwrap.so
+    if [[ -f $native && ! -L $native ]] && cmp -s -- "$library" "$native"; then
+      notice=${root%/}/$package/THIRD-PARTY-NOTICES.TXT
+      [[ -f $notice && ! -L $notice && -s $notice ]] || fail dependency_notice
+      printf '%s\n' "$notice"
+      return
+    fi
+  done <<< "$roots"
+  fail dependency_notice
+}
+
+validate_notice_destination() {
+  local publish=$1 library=$2 destination=$3
+  [[ -d $publish && ! -L $publish && -f $library && ! -L $library && -s $library ]] || fail dependency_notice
+  [[ ! -e $destination && ! -L $destination ]] || fail dependency_notice
+}
+
+stage_onigwrap_notice() {
+  local publish=$1 assets=$2 package notice destination
+  local library=$1/libonigwrap.so
+  destination=$publish/onigwrap.NOTICES.txt
+  validate_notice_destination "$publish" "$library" "$destination"
+  package=$(onigwrap_package_path "$assets") || exit 1
+  notice=$(find_onigwrap_notice "$assets" "$package" "$library") || exit 1
+  if ! install -m "$REDISTRIBUTION_NOTICE_MODE" -- "$notice" "$destination" 2>/dev/null; then
+    rm -f -- "$destination" 2>/dev/null || :
+    fail dependency_notice
+  fi
+}
+
+verify_shared_library() {
+  local library=$1 size header type_machine
+  local min_elf_size=64 elf_header=7f454c460201 elf_shared_x86_64=03003e00
+  [[ -f $library && ! -L $library ]] || fail publish_layout
+  size=$(stat -c '%s' -- "$library" 2>/dev/null) || fail publish_layout
+  [[ $size =~ ^[0-9]+$ && $size -ge $min_elf_size ]] || fail publish_layout
+  header=$(od -An -tx1 -N6 -- "$library" 2>/dev/null | tr -d ' \n') || fail publish_layout
+  type_machine=$(od -An -tx1 -j16 -N4 -- "$library" 2>/dev/null | tr -d ' \n') || fail publish_layout
+  [[ $header == "$elf_header" && $type_machine == "$elf_shared_x86_64" ]] || fail publish_layout
+}
+
+verify_publish_entry() {
+  local entry=$1
+  case ${entry##*/} in
+    dotnet-deck|libonigwrap.so|onigwrap.NOTICES.txt) ;;
+    dotnet-deck.dbg|konstitech.DotNetDeck.Application.pdb|konstitech.DotNetDeck.Domain.pdb|konstitech.DotNetDeck.Infrastructure.pdb)
+      [[ -f $entry && ! -L $entry ]] || fail publish_layout ;;
+    *) fail publish_layout ;;
+  esac
+}
+
 verify_publish_layout() {
-  local publish=$1 entry
+  local publish=$1 entry notice=$1/onigwrap.NOTICES.txt
+  verify_shared_library "$publish/libonigwrap.so"
+  [[ -f $notice && ! -L $notice && -s $notice ]] || fail publish_layout
   shopt -s dotglob nullglob
   for entry in "$publish"/*; do
-    case ${entry##*/} in
-      dotnet-deck) ;;
-      dotnet-deck.dbg) [[ -f $entry && ! -L $entry ]] || fail publish_layout ;;
-      *) fail publish_layout ;;
-    esac
+    verify_publish_entry "$entry"
   done
 }
 
@@ -244,14 +308,18 @@ package_claim_stage() {
 
 package_prepare_members() {
   cp -- "$publish/dotnet-deck" "$scratch/dotnet-deck" 2>/dev/null || fail package_io
-  chmod 0755 -- "$scratch/dotnet-deck" 2>/dev/null || fail package_io
+  chmod "$EXECUTABLE_MEMBER_MODE" -- "$scratch/dotnet-deck" 2>/dev/null || fail package_io
   { printf '{"schema_version":1,"product":"dotnet-deck","version":"%s","commit":"%s","rid":"linux-x64","sdk_version":"10.0.115","run_id":"%s","run_number":"%s","run_attempt":"%s"}\n' \
     "$version" "$sha" "$run_id" "$run_number" "$attempt" > "$scratch/manifest.json"; } 2>/dev/null || fail package_io
-  chmod 0644 -- "$scratch/manifest.json" 2>/dev/null || fail package_io
+  chmod "$REDISTRIBUTION_NOTICE_MODE" -- "$scratch/manifest.json" 2>/dev/null || fail package_io
+  cp -- "$publish/libonigwrap.so" "$scratch/libonigwrap.so" 2>/dev/null || fail package_io
+  chmod "$EXECUTABLE_MEMBER_MODE" -- "$scratch/libonigwrap.so" 2>/dev/null || fail package_io
+  cp -- "$publish/onigwrap.NOTICES.txt" "$scratch/onigwrap.NOTICES.txt" 2>/dev/null || fail package_io
+  chmod "$REDISTRIBUTION_NOTICE_MODE" -- "$scratch/onigwrap.NOTICES.txt" 2>/dev/null || fail package_io
 }
 
 package_archive() {
-  if ! (tar --format=ustar --numeric-owner --owner=0 --group=0 --mtime=@0 -C "$scratch" -cf - -- dotnet-deck manifest.json | gzip -n > "$stage/dotnet-deck.tar.gz") 2>/dev/null; then
+  if ! (tar --format=ustar --numeric-owner --owner=0 --group=0 --mtime=@0 -C "$scratch" -cf - -- dotnet-deck manifest.json libonigwrap.so onigwrap.NOTICES.txt | gzip -n > "$stage/dotnet-deck.tar.gz") 2>/dev/null; then
     fail package_io
   fi
   digest=$(sha256sum 2>/dev/null < "$stage/dotnet-deck.tar.gz") || fail package_io
@@ -315,6 +383,7 @@ verify_readback() {
 
 case ${1:-} in
   verify-elf) [[ $# == 2 ]] || fail invocation 2; verify_elf "$2" ;;
+  stage-onigwrap-notice) [[ $# == 3 ]] || fail invocation 2; stage_onigwrap_notice "$2" "$3" ;;
   package) [[ $# == 3 ]] || fail invocation 2; package "$2" "$3" ;;
   validate-id) [[ $# == 2 ]] || fail invocation 2; [[ $2 =~ ^[1-9][0-9]{0,14}$ ]] || fail upload_id ;;
   verify-readback) [[ $# == 3 ]] || fail invocation 2; verify_readback "$2" "$3" ;;

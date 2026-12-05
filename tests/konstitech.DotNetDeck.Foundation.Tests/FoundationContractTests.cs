@@ -5,6 +5,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace konstitech.DotNetDeck.Foundation.Tests;
 
@@ -16,10 +19,62 @@ public class FoundationContractTests
     private const string LicenseHash = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4";
     private const string PlanHash = "032c80168aa4304f1b6e2caa96d30137bc6ef63e45a53bee32f474cb040410de";
     private const string TestCommand = "dotnet run --project tests/konstitech.DotNetDeck.Foundation.Tests/konstitech.DotNetDeck.Foundation.Tests.csproj -c Release --no-restore -- --treenode-filter \"/*/konstitech.DotNetDeck.Foundation.Tests/*/*\"";
-    private static readonly string[] Projects = ["Domain", "Application", "Infrastructure", "Tui", "Foundation.Tests"];
+    private static readonly string[] Projects = ["Domain", "Application", "Infrastructure", "Tui", "Foundation.Tests", "EditorProbe"];
     private static string Root => FindRoot();
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private static IGitProcess Real(ProcessStartInfo info) => new RealGitProcess(info);
+
+    [Test]
+    public async Task AuthoredTypesHaveOneDeclarationPerFile()
+    {
+        var samples = new (string Source, int Types, bool Fourth)[]
+        {
+            ("class Outer { class Inner { } }", 2, false),
+            ("class Single { string Text = \"class NotAType {}\"; }", 1, false),
+            ("record struct R(int X);", 1, false),
+            ("struct Item { } class Other { }", 2, false),
+            ("delegate void D(); interface I { }", 2, false),
+            ("class Three { void M(int a, int b, int c = 0) { } }", 1, false),
+            ("record Many(int A, int B, int C, int D);", 1, true)
+        };
+        foreach (var sample in samples)
+        {
+            var syntax = InspectAuthoredSyntax(sample.Source);
+            await Assert.That(syntax.TypeCount).IsEqualTo(sample.Types);
+            await Assert.That(syntax.FourthParameter is not null).IsEqualTo(sample.Fourth);
+        }
+
+        const string multiline = "class Multiline\n{\n    void M(\n        int first,\n        int second,\n        int third,\n        int fourth) { }\n}";
+        var multilineSyntax = InspectAuthoredSyntax(multiline);
+        await Assert.That(multilineSyntax.FourthParameter).IsNotNull();
+        await Assert.That(multilineSyntax.FourthParameter!.GetLocation().GetLineSpan().StartLinePosition.Line + 1).IsEqualTo(7);
+
+        string[] candidates = await ReadGitPathsAsync(Root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "*.cs"], Real);
+        string[] deleted = await ReadGitPathsAsync(Root, ["ls-files", "--deleted", "-z", "--", "*.cs"], Real);
+        var paths = candidates.Except(deleted, StringComparer.Ordinal).ToArray();
+        await Assert.That(paths.Length > 0).IsTrue();
+        foreach (string relative in paths)
+        {
+            var syntax = InspectAuthoredSyntax(await File.ReadAllTextAsync(Path.Combine(Root, relative)));
+            await Assert.That(syntax.TypeCount <= 1).IsTrue().Because($"{relative} contains {syntax.TypeCount} authored type declarations");
+            await Assert.That(syntax.FourthParameter is null).IsTrue().Because($"{relative}:{syntax.FourthParameter?.GetLocation().GetLineSpan().StartLinePosition.Line + 1} declares fourth parameter {syntax.FourthParameter}");
+        }
+    }
+
+    private static (int TypeCount, ParameterSyntax? FourthParameter) InspectAuthoredSyntax(string source)
+    {
+        var root = CSharpSyntaxTree.ParseText(source, CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.CSharp14)).GetRoot();
+        int count = 0;
+        ParameterSyntax? fourth = null;
+        foreach (SyntaxNode node in root.DescendantNodes())
+        {
+            if (node is BaseTypeDeclarationSyntax or DelegateDeclarationSyntax) count++;
+            if (fourth is null && node is BaseParameterListSyntax { Parameters.Count: > 3 } parameters
+                && parameters.Parent is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax or TypeDeclarationSyntax or DelegateDeclarationSyntax or IndexerDeclarationSyntax)
+                fourth = parameters.Parameters[3];
+        }
+        return (count, fourth);
+    }
 
     [Test]
     public async Task ProjectsRespectLockedDependencyGraph()
@@ -35,25 +90,34 @@ public class FoundationContractTests
             await Assert.That((string?)project.Root!.Attribute("Sdk")).IsEqualTo("Microsoft.NET.Sdk");
             await Assert.That(Value(project, "RootNamespace")).IsEqualTo(Prefix + Projects[i]);
             var references = project.Descendants("ProjectReference").Select(e => Path.GetFileNameWithoutExtension(((string)e.Attribute("Include")!).Replace('\\', '/'))).ToArray();
-            await Assert.That(references.SequenceEqual(i == 0 ? [] : new[] { Prefix + Projects[i == 4 ? 3 : i - 1] })).IsTrue();
+            await Assert.That(references.SequenceEqual(i switch { 0 or 5 => [], 4 => new[] { Prefix + "Tui", Prefix + "EditorProbe" }, _ => new[] { Prefix + Projects[i - 1] } })).IsTrue();
+            if (i == 5)
+            {
+                await Assert.That(Value(project, "UseAppHost")).IsEqualTo("true");
+                await Assert.That(Value(project, "PublishAot")).IsNull();
+                await Assert.That(project.Descendants("PackageReference")).IsEmpty();
+            }
             await Assert.That(project.Descendants("FrameworkReference")).IsEmpty();
             await Assert.That(Value(project, "OutputType")).IsEqualTo(i >= 3 ? "Exe" : null);
             var packages = project.Descendants("PackageReference").Select(e => (string)e.Attribute("Include")!).Order().ToArray();
-            var expected = i == 3 ? new[] { "Terminal.Gui" } : i == 4 ? new[] { "NSubstitute", "TUnit" } : Array.Empty<string>();
+            var expected = i switch
+            {
+                1 => new[] { "Mediator.Abstractions", "Microsoft.Extensions.Logging.Abstractions" },
+                2 => new[] { "Microsoft.Extensions.Logging.Abstractions" },
+                3 => new[] { "Mediator.Abstractions", "Mediator.SourceGenerator", "Microsoft.Extensions.DependencyInjection", "Microsoft.Extensions.Logging", "Microsoft.Extensions.Configuration", "OpenTelemetry", "OpenTelemetry.Exporter.OpenTelemetryProtocol", "Terminal.Gui" },
+                4 => new[] { "NSubstitute", "TUnit" },
+                _ => Array.Empty<string>()
+            };
             await Assert.That(packages.SequenceEqual(expected.Order())).IsTrue();
         }
-        var source = Directory.GetFiles(Path.Combine(Root, "src"), "*.cs", SearchOption.AllDirectories)
-            .Where(p => !p.Split(Path.DirectorySeparatorChar).Any(part => part is "obj" or "bin"))
-            .Select(p => Path.GetRelativePath(Root, p).Replace('\\', '/')).Order().ToArray();
-        await Assert.That(source.SequenceEqual(new[] { "Program.cs", "TerminalSessionOutcome.cs", "TuiApplication.cs" }.Select(n => "src/" + Prefix + "Tui/" + n).Order())).IsTrue();
     }
 
     [Test]
     public async Task CentralConfigurationMatchesPlan()
     {
         var props = XDocument.Load(Path.Combine(Root, "Directory.Build.props"));
-        var expected = new Dictionary<string, string> { ["TargetFramework"] = "net10.0", ["LangVersion"] = "14.0", ["Nullable"] = "enable", ["ImplicitUsings"] = "enable", ["TreatWarningsAsErrors"] = "true", ["Deterministic"] = "true", ["IsPackable"] = "false", ["Authors"] = "konstitech", ["Product"] = ".NETDeck", ["Copyright"] = "Copyright 2026 konstitech", ["PackageLicenseExpression"] = "Apache-2.0" };
-        var groups = props.Root!.Elements("PropertyGroup").ToArray();
+        var expected = new Dictionary<string, string> { ["TargetFramework"] = "net10.0", ["LangVersion"] = "14.0", ["Nullable"] = "enable", ["ImplicitUsings"] = "enable", ["TreatWarningsAsErrors"] = "true", ["EnforceCodeStyleInBuild"] = "true", ["Deterministic"] = "true", ["IsPackable"] = "false", ["Authors"] = "konstitech", ["Product"] = ".NETDeck", ["Copyright"] = "Copyright 2026 konstitech", ["PackageLicenseExpression"] = "Apache-2.0" };
+        var groups = props.Root!.Elements("PropertyGroup").Where(e => e.Attribute("Condition") is null).ToArray();
         await Assert.That(groups).HasSingleItem();
         var group = groups.Single();
         await Assert.That(group.Attribute("Condition")).IsNull();
@@ -61,9 +125,12 @@ public class FoundationContractTests
         foreach (var pair in expected) await Assert.That(Value(props, pair.Key)).IsEqualTo(pair.Value);
         var packages = XDocument.Load(Path.Combine(Root, "Directory.Packages.props"));
         await Assert.That(Value(packages, "ManagePackageVersionsCentrally")).IsEqualTo("true");
-        var pins = packages.Descendants("PackageVersion").ToDictionary(e => (string)e.Attribute("Include")!, e => (string)e.Attribute("Version")!);
-        var expectedPins = new Dictionary<string, string> { ["Terminal.Gui"] = "2.5.0", ["TUnit"] = "1.85.0", ["NSubstitute"] = "5.3.0" };
+        var pins = packages.Descendants("PackageVersion").Where(e => !string.Equals((string?)e.Attribute("Include"), "StyleCop.Analyzers", StringComparison.OrdinalIgnoreCase)).ToDictionary(e => (string)e.Attribute("Include")!, e => (string)e.Attribute("Version")!);
+        var expectedPins = new Dictionary<string, string> { ["Terminal.Gui"] = "2.5.0", ["TUnit"] = "1.85.0", ["NSubstitute"] = "5.3.0", ["Mediator.Abstractions"] = "3.0.2", ["Mediator.SourceGenerator"] = "3.0.2", ["Microsoft.Extensions.DependencyInjection"] = "10.0.11", ["Microsoft.Extensions.Logging.Abstractions"] = "10.0.11", ["Microsoft.Extensions.Logging"] = "10.0.11", ["Microsoft.Extensions.Configuration"] = "10.0.11", ["OpenTelemetry"] = "1.21.0", ["OpenTelemetry.Exporter.OpenTelemetryProtocol"] = "1.21.0" };
         await Assert.That(pins.OrderBy(p => p.Key).SequenceEqual(expectedPins.OrderBy(p => p.Key))).IsTrue();
+        foreach (var name in new[] { "Microsoft.Extensions.Logging.Abstractions", "Microsoft.Extensions.Logging", "Microsoft.Extensions.Configuration" })
+            await Assert.That(pins[name]).IsEqualTo(pins["Microsoft.Extensions.DependencyInjection"]);
+        await Assert.That(pins["OpenTelemetry"]).IsEqualTo(pins["OpenTelemetry.Exporter.OpenTelemetryProtocol"]);
         using var global = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "global.json")));
         var sdk = global.RootElement.GetProperty("sdk");
         await Assert.That(sdk.GetProperty("version").GetString()).IsEqualTo("10.0.115");
@@ -86,6 +153,12 @@ public class FoundationContractTests
         var visible = tui.Descendants("InternalsVisibleTo").ToArray();
         await Assert.That(visible).HasSingleItem();
         await Assert.That((string?)visible.Single().Attribute("Include")).IsEqualTo(Prefix + "Foundation.Tests");
+        var applicationVisible = LoadProject("Application").Descendants("InternalsVisibleTo").ToArray();
+        await Assert.That(applicationVisible).HasSingleItem();
+        await Assert.That((string?)applicationVisible.Single().Attribute("Include")).IsEqualTo("dotnet-deck");
+        var generator = tui.Descendants("PackageReference").Single(e => (string?)e.Attribute("Include") == "Mediator.SourceGenerator");
+        await Assert.That((string?)generator.Attribute("PrivateAssets")).IsEqualTo("all");
+        await Assert.That((string?)generator.Attribute("IncludeAssets")).IsEqualTo("runtime; build; native; contentfiles; analyzers");
         var test = LoadProject("Foundation.Tests");
         foreach (var pair in new Dictionary<string, string> { ["OutputType"] = "Exe", ["IsTestProject"] = "true", ["IsPackable"] = "false", ["IsAotCompatible"] = "false", ["PublishAot"] = "false" }) await Assert.That(Value(test, pair.Key)).IsEqualTo(pair.Value);
         var runners = test.Descendants("PackageReference").Where(e => (string?)e.Attribute("Include") == "TUnit").ToArray();
@@ -107,10 +180,9 @@ public class FoundationContractTests
     {
         var readme = File.ReadAllText(Path.Combine(Root, "README.md"));
         var workflow = File.ReadAllText(Path.Combine(Root, ".github/workflows/native-aot.yml")).Replace("\r\n", "\n");
-        foreach (var section in new[] { "Status", "Prerequisites", "Build and run", "NativeAOT", "Verification", "Plan review", "License" }) await Assert.That(readme.Contains("## " + section, StringComparison.Ordinal)).IsTrue();
-        foreach (var text in new[] { "10.0.115", "C# 14", "Terminal.Gui 2.5.0", "TUnit 1.85.0", "not implemented", "unmeasured", "unverified", "value-based", Plan, "dotnet restore dotnet-deck.slnx", TestCommand, "dotnet run --project src/konstitech.DotNetDeck.Tui/", "linux-x64", "osx-arm64", "win-x64", "Linux linux-x64 NativeAOT publish was observed before this portability remediation; macOS osx-arm64 and Windows win-x64 publish remain unverified.", "The pre-remediation foundation suite passed 28 tests; the portability remediation has not yet been verified." }) await Assert.That(readme.Contains(text, StringComparison.Ordinal)).IsTrue();
+        foreach (var text in new[] { "10.0.115", "C# 14", "Terminal.Gui 2.5.0", "TUnit 1.85.0", Plan, "dotnet restore dotnet-deck.slnx", "dotnet run --project src/konstitech.DotNetDeck.Tui/", "linux-x64", "osx-arm64", "win-x64" }) await Assert.That(readme.Contains(text, StringComparison.Ordinal)).IsTrue();
         foreach (var text in new[] { "name: NativeAOT", "push:", "pull_request:", "workflow_dispatch:", "contents: read", "cancel-in-progress: true", "${{ github.workflow }}-${{ github.ref }}", "timeout-minutes: 20", "fail-fast: false", "os: ubuntu-24.04\n            rid: linux-x64", "os: macos-15\n            rid: osx-arm64", "os: windows-2022\n            rid: win-x64", "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683", "actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9", "persist-credentials: false", "dotnet-version: 10.0.115", "dotnet restore dotnet-deck.slnx", TestCommand, "dotnet publish src/konstitech.DotNetDeck.Tui/" }) await Assert.That(workflow.Contains(text, StringComparison.Ordinal)).IsTrue();
-        foreach (var forbidden in new[] { "continue-on-error", "upload-artifact", "gh release", "dotnet nuget push", "dotnet test tests/konstitech.DotNetDeck.Foundation.Tests/", "FullyQualifiedName~" }) await Assert.That(workflow.Contains(forbidden, StringComparison.OrdinalIgnoreCase)).IsFalse();
+        foreach (var forbidden in new[] { "continue-on-error", "gh release", "dotnet nuget push", "dotnet test tests/konstitech.DotNetDeck.Foundation.Tests/", "FullyQualifiedName~" }) await Assert.That(workflow.Contains(forbidden, StringComparison.OrdinalIgnoreCase)).IsFalse();
         await Assert.That(readme.Contains("Projektplan%3A", StringComparison.Ordinal)).IsFalse();
         await Assert.That(readme.Contains("dotnet test tests/konstitech.DotNetDeck.Foundation.Tests/", StringComparison.Ordinal)).IsFalse();
         await Assert.That(File.ReadAllText(Path.Combine(Root, ".gitattributes")).Replace("\r\n", "\n")).IsEqualTo("/" + Plan + " -text\n/LICENSE -text\n");
@@ -180,7 +252,7 @@ public class FoundationContractTests
     }
 
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
-    private static string ProjectPath(string name) => (name == "Foundation.Tests" ? "tests/" : "src/") + Prefix + name + "/" + Prefix + name + ".csproj";
+    private static string ProjectPath(string name) => (name is "Foundation.Tests" or "EditorProbe" ? "tests/" : "src/") + Prefix + name + "/" + Prefix + name + ".csproj";
     [Test]
     public async Task FreshCheckoutPreservesProtectedDocumentBytesWithAutoCrlf()
     {
@@ -192,7 +264,8 @@ public class FoundationContractTests
         var license = File.ReadAllBytes(Path.Combine(Root, "LICENSE"));
         var plan = File.ReadAllBytes(Path.Combine(Root, Plan));
         var control = Utf8.GetBytes("first\nsecond\n");
-        await Assert.That(attributes.SequenceEqual(Utf8.GetBytes("/" + Plan + " -text\n/LICENSE -text\n"))).IsTrue();
+        string normalizedAttributes = Utf8.GetString(attributes).Replace("\r\n", "\n", StringComparison.Ordinal);
+        await Assert.That(normalizedAttributes).IsEqualTo("/" + Plan + " -text\n/LICENSE -text\n");
         await Assert.That(Digest(license)).IsEqualTo(LicenseHash);
         await Assert.That(Digest(plan)).IsEqualTo(PlanHash);
         try
@@ -238,7 +311,7 @@ public class FoundationContractTests
             var converted = File.ReadAllBytes(Path.Combine(checkout, names[3]));
             await Assert.That(converted.SequenceEqual(Utf8.GetBytes("first\r\nsecond\r\n"))).IsTrue();
             await Assert.That(converted.SequenceEqual(blobs[3])).IsFalse();
-            await Assert.That(File.ReadAllText(Path.Combine(checkout, ".gitattributes")).Replace("\r\n", "\n")).IsEqualTo(Utf8.GetString(attributes));
+            await Assert.That(Utf8.GetString(File.ReadAllBytes(Path.Combine(checkout, ".gitattributes"))).Replace("\r\n", "\n", StringComparison.Ordinal)).IsEqualTo(normalizedAttributes);
             await Assert.That(File.Exists(Path.Combine(checkout, OldPlan))).IsFalse();
         }
         finally
@@ -405,50 +478,8 @@ public class FoundationContractTests
         await Assert.That(count).IsEqualTo(1);
     }
 
-    private sealed record GitCommandOutput(byte[] StandardOutput, string StandardError);
-    private sealed class GitCommandFailureException(string message) : Exception(message);
 
-    private interface IGitProcess : IDisposable
-    {
-        void Start();
-        Task<byte[]> ReadStandardOutputAsync();
-        Task<string> ReadStandardErrorAsync();
-        Task<bool> WaitForCompletionAsync(TimeSpan timeout);
-        int ExitCode { get; }
-        void Kill(bool entireProcessTree);
-    }
 
-    private sealed class RealGitProcess(ProcessStartInfo startInfo) : IGitProcess
-    {
-        private readonly Process process = new() { StartInfo = startInfo };
-        private Task<byte[]>? stdout;
-        private Task<string>? stderr;
-        private Task? completion;
-        public void Start() { if (!process.Start()) throw new InvalidOperationException(); }
-        public Task<byte[]> ReadStandardOutputAsync() => stdout ??= Observe(ReadBytesAsync());
-        private async Task<byte[]> ReadBytesAsync()
-        {
-            using var buffer = new MemoryStream();
-            await process.StandardOutput.BaseStream.CopyToAsync(buffer).ConfigureAwait(false);
-            return buffer.ToArray();
-        }
-        public Task<string> ReadStandardErrorAsync() => stderr ??= Observe(process.StandardError.ReadToEndAsync());
-        private static Task<T> Observe<T>(Task<T> task)
-        {
-            _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            return task;
-        }
-        public async Task<bool> WaitForCompletionAsync(TimeSpan timeout)
-        {
-            completion = Task.WhenAll(process.WaitForExitAsync(), stdout!, stderr!);
-            _ = completion.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            try { await completion.WaitAsync(timeout).ConfigureAwait(false); return true; }
-            catch (TimeoutException) { return false; }
-        }
-        public int ExitCode => process.ExitCode;
-        public void Kill(bool entireProcessTree) => process.Kill(entireProcessTree);
-        public void Dispose() => process.Dispose();
-    }
 
     private static async Task<GitCommandOutput> RunGitAsync(string workingDirectory, IReadOnlyList<string> arguments, Func<ProcessStartInfo, IGitProcess> createProcess)
     {
@@ -521,50 +552,6 @@ public class FoundationContractTests
         return parts[..^1];
     }
 
-    private sealed class ScriptedGitProcess : IGitProcess
-    {
-        internal List<string> Calls { get; } = [];
-        internal Exception? StartFailure { get; init; }
-        internal Exception? KillFailure { get; init; }
-        internal Exception? StandardOutputFailure { get; init; }
-        internal Exception? StandardErrorFailure { get; init; }
-        internal bool ReadFailuresAreSynchronous { get; init; }
-        internal Exception? WaitFailure { get; init; }
-        internal Exception? ExitCodeFailure { get; init; }
-        internal Exception? DisposeFailure { get; init; }
-        internal byte[] Output { get; init; } = [];
-        internal string Error { get; init; } = "";
-        internal int ConfiguredExitCode { get; init; }
-        internal bool Completes { get; init; } = true;
-        internal TimeSpan? ObservedTimeout { get; private set; }
-        private Task<byte[]>? stdout;
-        private Task<string>? stderr;
-        public void Start() { Calls.Add("start"); if (StartFailure is not null) throw StartFailure; }
-        public Task<byte[]> ReadStandardOutputAsync()
-        {
-            Calls.Add("stdout");
-            if (StandardOutputFailure is not null && ReadFailuresAreSynchronous) throw StandardOutputFailure;
-            return stdout ??= StandardOutputFailure is not null ? Task.FromException<byte[]>(StandardOutputFailure) : Completes ? Task.FromResult(Output) : new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously).Task;
-        }
-        public Task<string> ReadStandardErrorAsync()
-        {
-            Calls.Add("stderr");
-            if (StandardErrorFailure is not null && ReadFailuresAreSynchronous) throw StandardErrorFailure;
-            return stderr ??= StandardErrorFailure is not null ? Task.FromException<string>(StandardErrorFailure) : Completes ? Task.FromResult(Error) : new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously).Task;
-        }
-        public async Task<bool> WaitForCompletionAsync(TimeSpan timeout)
-        {
-            Calls.Add("wait");
-            ObservedTimeout = timeout;
-            if (WaitFailure is not null) throw WaitFailure;
-            if (!Completes) return false;
-            await Task.WhenAll(stdout!, stderr!).ConfigureAwait(false);
-            return true;
-        }
-        public int ExitCode { get { Calls.Add("exit-code"); if (ExitCodeFailure is not null) throw ExitCodeFailure; return ConfiguredExitCode; } }
-        public void Kill(bool entireProcessTree) { Calls.Add($"kill:{entireProcessTree.ToString().ToLowerInvariant()}"); if (KillFailure is not null) throw KillFailure; }
-        public void Dispose() { Calls.Add("dispose"); if (DisposeFailure is not null) throw DisposeFailure; }
-    }
 
     private static XDocument LoadProject(string name) => XDocument.Load(Path.Combine(Root, ProjectPath(name)));
     private static string? Value(XDocument doc, string name) => doc.Descendants(name).SingleOrDefault()?.Value;

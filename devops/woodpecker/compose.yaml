@@ -2,7 +2,7 @@ name: netdeck-woodpecker
 
 services:
   woodpecker-server:
-    image: woodpeckerci/woodpecker-server:v3.20.1@sha256:0f31560e29d67ec4a06d6eeee4bac38d2a2697a6a741b8a0db3998180f3a3517
+    image: woodpeckerci/woodpecker-server:v3.21.0@sha256:54000bd06b022dcac0b8fd987072c43766ed10b7643cf25ad9ff70af51196f08
     platform: linux/amd64
     user: "1000:1000"
     restart: unless-stopped
@@ -55,7 +55,7 @@ services:
           memory: 128M
 
   woodpecker-agent:
-    image: woodpeckerci/woodpecker-agent:v3.20.1@sha256:a7d7299a13add0b3936fa0ac9ed23507fe283a7fc7d9596c4289d7e8206541eb
+    image: woodpeckerci/woodpecker-agent:v3.21.0@sha256:9cf65859a977c20b44f27d4a1d69a5d1fcb2dfae21d2f6a08711f2b3cfac4e72
     platform: linux/amd64
     # Docker socket access is root-equivalent; use a dedicated trusted worker.
     user: "0:0"

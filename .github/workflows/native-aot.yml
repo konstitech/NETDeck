@@ -69,6 +69,7 @@ jobs:
           NETDECK_CI_DIR=$(mktemp -d "$RUNNER_TEMP/netdeck-native.XXXXXXXX")
           printf 'NETDECK_CI_DIR=%s\n' "$NETDECK_CI_DIR" >> "$GITHUB_ENV"
           dotnet publish src/konstitech.DotNetDeck.Tui/konstitech.DotNetDeck.Tui.csproj -c Release -r linux-x64 -o "$NETDECK_CI_DIR/publish"
+          bash .github/scripts/linux-artifact.sh stage-onigwrap-notice "$NETDECK_CI_DIR/publish" src/konstitech.DotNetDeck.Tui/obj/project.assets.json
       - name: Publish native executable
         if: matrix.rid != 'linux-x64'
         run: dotnet publish src/konstitech.DotNetDeck.Tui/konstitech.DotNetDeck.Tui.csproj -c Release -r ${{ matrix.rid }} -o artifacts/${{ matrix.rid }}
